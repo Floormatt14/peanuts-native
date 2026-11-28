@@ -143,7 +143,7 @@ static uint8_t g_seen[256];
 // g_map_lock is held over a whole lookup + check + change (and over QueryMemory's reads): map_find's index is only valid under it, since map_del moves the last entry into the freed slot.
 // The lock used to cover only the add and the delete, so two threads unmapping at once (stacks of exiting threads) could delete through a stale index and drop another live mapping
 #define MAX_MAP 4096
-static struct { uint64_t base, size, src; uint32_t state; } g_map[MAX_MAP];
+static struct { uint64_t base, size, src; uint32_t state; uint8_t alias; } g_map[MAX_MAP];
 static int g_nmap;
 static pthread_mutex_t g_map_lock = PTHREAD_MUTEX_INITIALIZER;
 // A hole-free read / write of guest heap bytes for the cheat VM (hle_cheats.c): under g_map_lock no concurrent SetHeapSize
@@ -168,11 +168,21 @@ static int map_find(uint64_t a, uint64_t n) {       // returns a 1-based index, 
     for (int i = 0; i < g_nmap; i++) if (a < g_map[i].base + g_map[i].size && g_map[i].base < a + n) return i + 1;
     return 0;
 }
-static void map_add(uint64_t b, uint64_t n, uint64_t src, uint32_t st) {   // caller holds g_map_lock
+static void map_add(uint64_t b, uint64_t n, uint64_t src, uint32_t st, int alias) {   // caller holds g_map_lock
     if (g_nmap >= MAX_MAP) die("mapping table full");
-    g_map[g_nmap++] = (typeof(g_map[0])){b, n, src, st};
+    g_map[g_nmap++] = (typeof(g_map[0])){b, n, src, st, (uint8_t)alias};
 }
 static void map_del(int i) { g_map[i] = g_map[--g_nmap]; }   // caller holds g_map_lock
+// 1 when a live alias of this host already maps exactly this request: [dst, dst + size) lies inside one of its aliases at the same offset from
+// its source, so the bytes there are already the source's own. This is what a host whose pages are bigger than Horizon's needs: it cannot place a
+// 4 KiB request of its own next to one already placed (the kernel maps whole pages), and a code mod maps contiguous 4 KiB groups, so the second,
+// third and fourth group of every page would otherwise be refused against the first one's alias. Caller holds g_map_lock.
+static int alias_covers(uint64_t dst, uint64_t size, uint64_t src) {
+    for (int i = 0; i < g_nmap; i++)
+        if (g_map[i].state == 0x0B && g_map[i].alias == 1 && dst >= g_map[i].base && dst + size <= g_map[i].base + g_map[i].size
+            && src >= g_map[i].src && dst - g_map[i].base == src - g_map[i].src) return 1;
+    return 0;
+}
 
 // One bit per 4 KB page of the alias region (mapped = 1): Map sets bits, Unmap clears them; returns the number of pages whose state really changed (signed: positive for Map, negative for Unmap)
 static int64_t alias_pages(uint64_t off, uint64_t n, int map) {
@@ -346,7 +356,10 @@ int dm_map_source_overlap(uint64_t addr, uint64_t size, uint64_t *s, uint64_t *n
     pthread_mutex_unlock(&g_map_lock);
     return r;
 }
-// Loader text/patch seals use 16 KiB boundaries, independently of host page size.
+// The text seal ends where the data segment begins (dm_seal_end, loader.c): a page holding the tail of text and the
+// start of data stays writable, so this model must report the same span the mapping made read-only or a module whose ro
+// sits inside one host page of its data reads back as code-only and any walker that needs Code+RX, Code+R, CodeData+RW
+// in that order loses it. patch/back/key seals keep their own 16 KiB layout boundaries.
 static void module_readonly_run(uint64_t off, uint64_t start, uint64_t end,
                                 uint64_t *lo, uint64_t *hi, uint64_t *perm) {
     if (start >= end) return;
@@ -355,7 +368,7 @@ static void module_readonly_run(uint64_t off, uint64_t start, uint64_t end,
     else { if (start > *lo) *lo = start; if (end < *hi) *hi = end; *perm &= ~UINT64_C(2); }
 }
 static void module_data_query(const module_t *m, uint64_t off, uint64_t *lo, uint64_t *hi, uint64_t *perm) {
-    module_readonly_run(off, 0, (m->text_end + 0x3fff) & ~UINT64_C(0x3fff), lo, hi, perm);
+    module_readonly_run(off, 0, dm_seal_end(m), lo, hi, perm);
     if (m->patch_off > 0) module_readonly_run(off, (uint64_t)m->patch_off & ~UINT64_C(0x3fff), m->size, lo, hi, perm);
     if (m->back_len) module_readonly_run(off, m->back_off, m->back_off + m->back_len, lo, hi, perm);
     module_readonly_run(off, m->key_page_off, m->key_page_off + m->key_page_size, lo, hi, perm);
@@ -626,9 +639,9 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
         if (mprotect((void *)lo, hi - lo, PROT_READ | PROT_WRITE)) die("MapMemory mprotect errno=%d", errno);
         dm_guest_write_prepare((void *)lo, hi - lo);
         memcpy((void *)dst, (void *)src, size);   // move semantics: the source region is not accessed while mapped (Horizon makes it inaccessible)
-        map_add(dst, size, src, 0x0B /*MappedMemory*/);
+        map_add(dst, size, src, 0x0B /*MappedMemory*/, 0);
         pthread_mutex_unlock(&g_map_lock);
-        { static _Atomic int nl; if (g_flag.svc || atomic_fetch_add(&nl, 1) < 256) LOG("MapMemory %#llx <- %#llx +%#llx", dst, src, size); }
+        { static _Atomic int nl; if (g_flag.svc || atomic_fetch_add(&nl, 1) < 256) LOG("MapMemory %#llx <- %#llx +%#llx", (unsigned long long)dst, (unsigned long long)src, (unsigned long long)size); }
         regs[0] = 0; return 0;
     }
     case 0x05: {  // UnmapMemory(dst, src, size): contents are moved back to the source region; a 16K page may be shared with an adjacent mapping, permissions are not revoked
@@ -708,8 +721,28 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
             // so the main thread stack was recorded as one page. Whether the sp at init and a later sp share a page depends on the absolute position of the host stack top, which moves with the total length of environment variables / launch arguments (a different environment occasionally aborts at startup).
             uint64_t top, ssz; plat_thread_stack(&top, &ssz);
             if (addr < top && addr >= top - ssz) { base = top - ssz; size = ssz; state = 0xB/*Stack*/; perm = 3; }
-            // Other host memory: report "free, no permissions" (the 4 KiB page around it) as Horizon does for unmapped addresses. It used to report Code+RX, and GetExceptionInfo walking back from main merged on through host memory down to 0
-            else { base=addr & ~0xFFFull; size=0x1000; state=0/*Free*/; perm=0; } }
+            // Other host memory: "free, no permissions", as Horizon reports unmapped addresses -- but as one region reaching the next thing the guest knows, not the
+            // 4 KiB page around the address. The SDK and third-party code walk memory by asking again at "base + size" and stop when the reported base goes backwards,
+            // so a page-sized answer makes a walk that starts at address 0 crawl at 4 KiB a step: Pokemon Compass's subsdk9 spent its DT_INIT in 300 million
+            // QueryMemory calls (60 s on one core, the cursor past the end of the address space) and never returned. The regions below are honoured in address order
+            // (the guest window, the modules, the heap, the alias region, the mappings), and past all of them the answer wraps to 0, which ends a forward walk. It used
+            // to report Code+RX, and GetExceptionInfo walking back from main merged on through host memory down to 0
+            else {
+                uint64_t page = addr & ~0xFFFull, end = (uint64_t)g_as + g_reserve, hi;
+                if (g_heap && (uint64_t)g_heap + g_heap_cur > end) end = (uint64_t)g_heap + g_heap_cur;
+                if (g_alias && (uint64_t)g_alias + g_alias_cap > end) end = (uint64_t)g_alias + g_alias_cap;
+                for (int i = 0; i < g_nmod; i++) if (g_mod[i].base && (uint64_t)g_mod[i].base + g_mod[i].size > end) end = (uint64_t)g_mod[i].base + g_mod[i].size;
+                for (int i = 0; i < g_nmap; i++) if (g_map[i].base + g_map[i].size > end) end = g_map[i].base + g_map[i].size;
+                hi = end;   // past every region: the last answer before the wrap
+                #define DM_EDGE(b) do { uint64_t e_ = (uint64_t)(b); if (e_ > addr && e_ < hi) hi = e_; } while (0)
+                DM_EDGE(g_as); DM_EDGE(g_heap); DM_EDGE(g_alias);
+                for (int i = 0; i < g_nmod; i++) if (g_mod[i].base) DM_EDGE(g_mod[i].base);
+                for (int i = 0; i < g_nmap; i++) DM_EDGE(g_map[i].base);
+                #undef DM_EDGE
+                if (addr >= end) { base = page; size = ~page + 1; }   // base + size wraps to 0: the next answer's base is below this one and a forward walk stops
+                else { base = page; size = hi - page; }
+                state = 0/*Free*/; perm = 0;
+            } }
         map_source_query(addr, &base, &size, &attr, &perm);
         pthread_mutex_unlock(&g_map_lock);
         if (mi) {
@@ -718,7 +751,13 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
             _Static_assert(sizeof out == 40, "MemoryInfo ABI size");
             memcpy((void *)(uintptr_t)mi, &out, sizeof out);
         }
-        regs[0] = 0; regs[1] = 0; return 0;
+        regs[0] = 0; regs[1] = 0;
+        {   // diagnostics: the module arena and any wrap answer (Pokemon Compass's subsdk9 walks these; a wrong arm here breaks its claim math)
+            static _Atomic int nq;
+            if (addr >= (uint64_t)g_mod[0].base && addr < (uint64_t)g_mod[0].base + (1ULL << 32) || base + size == 0)
+                if (atomic_fetch_add(&nq, 1) < 40) LOG("QueryMemory %#llx -> [%#llx+%#llx] state=%d perm=%d", (unsigned long long)addr, (unsigned long long)base, (unsigned long long)size, (int)state, (int)perm);
+        }
+        return 0;
     }
     case 0x2C: case 0x2D: {  // MapPhysicalMemory / UnmapPhysicalMemory(addr, size): only allowed inside the alias region (used by the SDK's VammManager)
         uintptr_t a = regs[0]; size_t size = regs[1];
@@ -791,15 +830,262 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
         regs[0] = 0; return 0;
     }
     case 0x26: {  // Break(reason, ptr, size): SDK fatal abort
-        uint32_t res = (regs[1] && regs[2] >= 4) ? *(uint32_t *)regs[1] : 0;
+        uint32_t res = 0;
+        if (regs[1] && regs[2] >= 4) { uint8_t rb[4]; if (!plat_mem_read(regs[1], rb, 4)) memcpy(&res, rb, 4); }   // read through plat_mem_read: a bad pointer must not fault inside the diagnostic
         module_t *mm = module_of((void *)regs[30]);
         static int nb;
         LOG("Break#%d reason=%#llx Result=%#x svc at %s+%#llx", ++nb, regs[0], res, mm ? mm->name : "?", orig_addr);
+        // ExcLeaf-style aborts (Pokemon Compass's subsdk9) arrive from a panic helper that receives (fmt, line, assert, function) and only forwards the
+        // Result with X1 = the fmt pointer (its own disassembly: ldr x1,[x0]; mov x2,#0; svc 0x26). The assert and function names stay in the helper's caller's
+        // frame, which no register at the SVC carries -- but the gate frame's sp slot (regs[99], entry.S) holds the guest's x29/x30 as they were at the SVC, and
+        // the panic struct sits in the helper's caller's stack frame just below: the frame words nearest the gate sp that point into a module are printed, each
+        // with the string it points at. Every guest read goes through plat_mem_read into a bounded buffer (nothing here dereferences guest memory directly), the
+        // walk is page-clipped like the stack dump in hle_thread.c, and a string stops at NUL, a control byte or its buffer end
+        {
+            uint64_t sa = regs[99], stk[24]; size_t got = 0;   // [sa] = x29, [sa+8] = x30; the guest stack continues at sa+16
+            while (got < sizeof stk) { size_t n = sizeof stk - got, room = (size_t)4096 - ((sa + got) & 4095); if (n > room) n = room;
+                if (plat_mem_read(sa + got, (uint8_t *)stk + got, n)) break; got += n; }
+            for (size_t k = 0; k < got / 8; k++) {
+                module_t *sm = module_of((void *)stk[k]);
+                if (!sm) continue;
+                uint8_t raw[96]; char txt[96]; unsigned tn = 0;
+                if (!plat_mem_read(stk[k], raw, sizeof raw)) for (; tn < sizeof raw - 1 && raw[tn] >= 0x20 && raw[tn] < 0x7f; tn++) txt[tn] = (char)raw[tn];
+                txt[tn] = 0;
+                LOG("  Break frame +0x%02zx = %s+%#llx%s%s%s", k * 8, sm->name, (unsigned long long)(stk[k] - (uint64_t)(uintptr_t)sm->base), tn ? " \"" : "", txt, tn ? "\"" : "");
+            }
+            // Pokemon Compass's subsdk9: its own module registry (the scan's records at +0x2c000, the ctor-registered heads at +0x2b390/+0x2b3b8 and the hook bases at
+            // +0x2c120) decides where its RwPages claims land. Dumping it names the runtime value the claim arithmetic ran on
+            module_t *s9 = NULL;
+            for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "subsdk9")) s9 = &g_mod[i];
+            if (s9 && s9->loaded) {
+                uint64_t base = (uint64_t)(uintptr_t)s9->base;
+                uint64_t reg[5]; int nr = 0;
+                uint64_t roff[] = {0x2b390, 0x2b3b8, 0x2c000, 0x2c008, 0x2c120};
+                for (int i = 0; i < 5; i++) { if (plat_mem_read(base + roff[i], (uint8_t *)reg + nr * 8, 8)) break; nr++; }
+                if (nr == 5) LOG("  subsdk9 registry: [+0x2b390]=%#llx [+0x2b3b8]=%#llx [+0x2c000]=%#llx [+0x2c008]=%#llx [+0x2c120]=%#llx",
+                    (unsigned long long)reg[0], (unsigned long long)reg[1], (unsigned long long)reg[2], (unsigned long long)reg[3], (unsigned long long)reg[4]);
+                // the hook installer's per-hook view slots (+0x3c510..+0x3c530) and its multi-hook table (+0x3c700..+0x3c800): which detours already have a view
+                uint8_t hs[0x100];
+                if (!plat_mem_read(base + 0x3c500, hs, sizeof hs)) {
+                    for (unsigned k = 0; k + 8 <= sizeof hs; k += 8) {
+                        uint64_t v;
+                        memcpy(&v, hs + k, 8);
+                        if (v) {
+                            module_t *hm = module_of((void *)(uintptr_t)v);
+                            LOG("  subsdk9 hook-scratch +0x%03x = %#llx%s", 0x500 + k, (unsigned long long)v, hm ? "" : " (not in any module)");
+                        }
+                    }
+                }
+                // the RW-claim table: an atomic counter at +0x28000, its slot base/end at +0x2c010/+0x2c018, 0xc8-byte records; and the claim-pair chain head at +0x2c0e0
+                uint64_t ct[4];
+                if (!plat_mem_read(base + 0x28000, (uint8_t *)ct, sizeof ct))
+                    LOG("  subsdk9 claim counter [+0x28000]=%#llx [+0x28008]=%#llx", (unsigned long long)ct[0], (unsigned long long)ct[1]);
+                uint64_t tb[4]; int nr2 = 0;
+                uint64_t toff[] = {0x2c010, 0x2c018, 0x2c040, 0x2c048, 0x2c0e0};
+                for (int i = 0; i < 5; i++) { if (plat_mem_read(base + toff[i], (uint8_t *)tb + nr2 * 8, 8)) break; nr2++; }
+                if (nr2 == 5) LOG("  subsdk9 claim tab: [+0x2c010]=%#llx [+0x2c018]=%#llx [+0x2c040]=%#llx [+0x2c048]=%#llx [+0x2c0e0]=%#llx",
+                    (unsigned long long)tb[0], (unsigned long long)tb[1], (unsigned long long)tb[2], (unsigned long long)tb[3], (unsigned long long)tb[4]);
+                // the first records' start (record k starts at +0x2c010 + k*0xc8)
+                for (int k = 0; k < 8; k++) {
+                    uint64_t rs[2];
+                    if (plat_mem_read(base + 0x2c010 + (unsigned)k * 0xc8, (uint8_t *)rs, sizeof rs)) break;
+                    if (rs[0] || rs[1]) LOG("  subsdk9 claim[%d] start=%#llx next=%#llx", k, (unsigned long long)rs[0], (unsigned long long)rs[1]);
+                }
+            }
+        }
         dm_backtrace(regs[29]);
         if (regs[0] & 0x80000000ull) return 0;   // notification only, can continue
         _exit(42);
     }
-    case 0x1E: guest_clock_read_wait(); regs[0] = 0; regs[1] = guest_ticks(); return 0;   // GetSystemTick
+    // GetSystemTick returns the counter in X0 and has no Result (switchbrew SVC 0x1E: int64_t GetSystemTick). It used to answer 0 in X0 and the ticks in X1, the shape of the
+    // SVCs that return a Result and one value, so a direct `svc #0x1e` read 0 every time. Pokemon Compass's subsdk9 seeds a Mersenne Twister from it for its random mapping
+    // address (`subsdk9+0x6690`, called from the retry loop at `+0x9ca8`): with the seed always 0 the same address came out, was refused as overlapping the alias region (98 % of this
+    // host's 29 GiB window is alias) and the loop never ended (300+ s of CPU, 400 million SVCs). The SDK reads cntpct_el0 itself, which is why no other game met it
+    case 0x1E: guest_clock_read_wait(); regs[0] = guest_ticks(); return 0;
+    // Privileged process-memory SVCs (switchbrew 0x73/0x74/0x75: SetProcessMemoryPermission, MapProcessMemory, UnmapProcessMemory). A normal application cannot
+    // make these; the SDK never does, so they went unanswered as placeholders until Pokemon Compass's subsdk9 called MapProcessMemory itself: it maps its own data
+    // segment (which a plain MapMemory refuses: the source is module memory, not backed heap/alias memory) page-group by page-group to a random address in the free
+    // window (self handle from GetInfo 0xfde9) and memcmp-verifies each piece. The placeholder answered success, mapped nothing, and the mod's memcmp at
+    // subsdk9+0x16110 faulted SEGV_ACCERR reading 0x28000 bytes of the still-PROT_NONE window (found on the Thor 2026-11-26: run -090744)
+    case 0x73: {  // SetProcessMemoryPermission(handle, addr, size, perm): perm bits in X3's low byte (r=1,w=2,x=4 on Horizon)
+        uint64_t addr = regs[1], size = regs[2];
+        int prot = ((regs[3] & 4) ? PROT_EXEC : 0) | ((regs[3] & 2) ? PROT_WRITE : 0) | ((regs[3] & 1) ? PROT_READ : 0);
+        uint32_t result = (addr & 0xfff) || (size & 0xfff) ? 0xCC01
+                        : size > UINT64_MAX - addr ? 0xD401
+                        : dm_guest_as_contains(addr) && dm_guest_as_contains(addr + size - 1) ? 0 : 0xDC01;   // the end is inclusive: a range ending at the reserve edge is legal
+        if (!result && mprotect((void *)addr, size, prot ? prot : PROT_NONE)) result = 0xD401;
+        { static _Atomic int nl; if (atomic_fetch_add(&nl, 1) < 8 || result) LOG("SetProcessMemoryPermission x0=%#llx x1=%#llx x2=%#llx x3=%#llx -> %s", (unsigned long long)regs[0], (unsigned long long)regs[1], (unsigned long long)regs[2], (unsigned long long)regs[3], result ? "refused" : "ok"); }
+        regs[0] = result; return 0;
+    }
+    case 0x74: {  // MapProcessMemory(dst X0, handle X1, src X2, size X3): map a mapped range of this process elsewhere in its address space
+        uint64_t dst = regs[0], hnd = regs[1], src = regs[2], size = regs[3];
+        char who[40]; if (regs[99]) guest_caller(regs, who, sizeof who, &(uint64_t){0});
+        // The handle has to be the caller's own process: the host has no process table, so no other handle has pages to map. The mod takes its own
+        // from GetInfo 0xfde9, which this host answers as 0, and every call in the run log passes x1=0, so 0 (and Horizon's self handle) are the values
+        int self = !hnd || hnd == 0xffff8001;
+        // Horizon aliases the source pages at dst, so a write at dst is visible at src. Where the source is a module's image the host made those pages
+        // read-only at load, which is what the memfd move answers (plat_memalias.h): the span keeps its address, the pages get a second mapping at dst,
+        // and both views are the same pages. A page that holds a word the rewriter rewrote, or the key page the loader installed, is then given its own
+        // copy inside the alias, because a mod writing there would undo the host's own rewrite of the code it is patching.
+        // DM_SVC_MAP_SNAPSHOT=1 selects the copy this host used first, to A/B the two on a phone: it is only correct for a read-only consumer, and
+        // Compass memcmps its two views without writing through them, so it passed for the maps it makes and silently lost any write made through one
+        uint32_t result = !self ? 0xDC01
+                        : (dst | src) & 0xfff ? 0xCC01
+                        : !size || (size & 0xfff) ? 0xCA01
+                        : size > UINT64_MAX - dst ? 0xD401
+                        : !dm_guest_as_contains(dst) || !dm_guest_as_contains(dst + size - 1) ? 0xDC01 : 0;   // the end is inclusive, as 0x73 already does
+        pthread_mutex_lock(&g_map_lock);
+        if (!result && map_find(dst, size)) result = 0xD401;
+        // This table knows only the ranges the host made. The guest block also holds the heap and every thread's stack, and the run log's destinations
+        // include 0x47355e0000, which sits in the stack region: placing pages there would take them away from a running thread
+        // Horizon's page is 4 KiB and a host's can be 16 KiB (some phones, and the APKs are built for both). mmap places a mapping only at a
+        // host-page address and works in whole host pages, so a 4 KiB request on a 16 KiB host is served by aliasing the host page that holds it -
+        // which is only correct when the two spans sit at the same offset inside their page, because the alias is the file laid out from that page
+        // start: byte dst + k must be byte src + k, and (dst & mask) == (src & mask) is exactly that. The first group of a page makes the mapping and
+        // the groups after it are covered by it (alias_covers below, asked before the idle check, since the pages there are the host's own alias).
+        // Requests whose offsets disagree take the copy, which needs no alignment
+        uint64_t pg = plat_page_size(), mask = pg - 1;
+        uint64_t dlo = dst & ~mask, slo = src & ~mask, dalen = ((dst + size + mask) & ~mask) - dlo;
+        int congruent = (dst & mask) == (src & mask);
+        // Asked before the idle check: on a host whose pages are bigger than Horizon's the span of an earlier group covers this one, and that is not
+        // a conflict to refuse but the answer to it, when the pages already hold this source at this offset
+        if (!result && alias_covers(dst, size, src)) {
+            map_add(dst, size, src, 0x0B/*MappedMemory*/, 2);   // 2: the mapping is another entry's, so 0x75 drops the record and leaves the pages
+            pthread_mutex_unlock(&g_map_lock);
+            { static _Atomic int nl; if (atomic_fetch_add(&nl, 1) < 16) LOG("MapProcessMemory %#llx <- %#llx +%#llx (already aliased)", (unsigned long long)dst, (unsigned long long)src, (unsigned long long)size); }
+            regs[0] = 0; return 0;
+        }
+        if (!result && !plat_mem_span_idle((void *)dst, size)) result = 0xD401;   // the guest's own range: on a bigger-page host the alias may reach past it
+        // Which source this is decides what the host can do. A range inside a loaded module's image is what a code mod maps, and Horizon shares those
+        // pages, so it is aliased. map_source_backed answers "backed" for a module's writable data too (an NRO's bss used as a thread stack, FFX/X-2),
+        // so the module is asked first and the heap / alias question only about what lies in no module
+        module_t *smod = module_of((void *)src);
+        if (smod && (!smod->loaded || !memory_contains((uintptr_t)smod->base, smod->size, src, size))) smod = NULL;
+        if (!result && !smod && !map_source_backed(src, size)) result = 0xDC01;
+        if (result) {
+            // Where the refused source stands: the mod's own claim arithmetic is invisible here, but which of its module bases this address belongs to decides
+            // whether the host must map more (module bss beyond the file image) or the mod's target is simply outside every module. One line per module, capped
+            char at[24] = "no module";
+            module_t *sm = module_of((void *)src);
+            if (sm) snprintf(at, sizeof at, "%s+%#llx", sm->name, (unsigned long long)((uint8_t *)src - sm->base));
+            else for (int i = 0; i < g_nmod; i++) {   // not inside any module: name the one it follows, and by how far past its end (bss?) it sits
+                module_t *m = &g_mod[i];
+                if (!m->loaded || (uint8_t *)src < m->base + m->size) continue;
+                if (strcmp(at, "no module") || (uint8_t *)src - (m->base + m->size) < 0x2000000)
+                    snprintf(at, sizeof at, "past %s by %#llx", m->name, (unsigned long long)((uint8_t *)src - (m->base + m->size)));
+            }
+            pthread_mutex_unlock(&g_map_lock);
+            LOG("MapProcessMemory refused (%#x): x0=%#llx x1=%#llx x2=%#llx x3=%#llx src=%s caller %s", result, (unsigned long long)regs[0], (unsigned long long)regs[1], (unsigned long long)regs[2], (unsigned long long)regs[3], at, (regs[99] ? who : ""));
+            for (int i = 0, n = 0; i < g_nmod && n < 8; i++, n++) LOG("  mod %s base %p size %#zx patch_off %#llx", g_mod[i].name, g_mod[i].base, g_mod[i].size, (unsigned long long)g_mod[i].patch_off);
+            // The mod's own view: exl::util::mem_layout's region table is 0x40-byte entries {addr, size, ...} at subsdk9+0x2c0a0 with the count at +0x28004
+            // (rw_pages.cpp FindRegions, read back from the mod's image). Refused claims are judged against that table, so a refusal says nothing without it
+            if (at[0] == 'n' || at[0] == 'p') {   // src in no module: the mod's own region table names which base its claim arithmetic used
+                module_t *s9 = NULL; for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "subsdk9")) s9 = &g_mod[i];
+                if (s9 && s9->loaded && s9->size >= 0x2c0e0) {
+                    uint64_t b9 = (uint64_t)(uintptr_t)s9->base;
+                    uint32_t cnt = 0; uint8_t cb[4];
+                    if (!plat_mem_read(b9 + 0x28004, cb, 4)) cnt = cb[0] | cb[1] << 8 | cb[2] << 16 | cb[3] << 24;
+                    LOG("  subsdk9 region count %u", cnt);
+                    for (uint32_t i = 0; i < cnt && i < 13; i++) {
+                        uint8_t e[0x40];
+                        if (plat_mem_read(b9 + 0x2c0a0 + 0x40ull * i, e, sizeof e)) break;   // plat_mem_read: 0 = read
+                        LOG("  region[%u] addr %#llx size %#llx src-addr %#llx +10 %#llx +18 %#llx", i,
+                            (unsigned long long)*(uint64_t *)e, (unsigned long long)*(uint64_t *)(e + 8),
+                            (unsigned long long)(src - *(uint64_t *)e), (unsigned long long)*(uint64_t *)(e + 0x10),
+                            (unsigned long long)*(uint64_t *)(e + 0x18));
+                    }
+                }
+            }
+            regs[0] = result; return 0;
+        }
+        int snap = !!getenv("DM_SVC_MAP_SNAPSHOT");
+        // On a host whose pages are bigger than Horizon's, only a request that is already host-page aligned can be aliased: the copy has no such
+        // requirement, so the rest take it and the line below says why
+        // The rounded span has to be idle as well as the guest's range: MAP_FIXED takes the whole host pages, and pages that belong to nobody in this
+        // table (the heap, a thread stack) must not be taken with them. Asked after alias_covers, so a covered group never trips on its own alias
+        int want = !snap && smod && congruent && plat_mem_span_idle((void *)dlo, (size_t)dalen);
+        const char *why = snap ? "DM_SVC_MAP_SNAPSHOT is set" : !smod ? "the source is not a module image"
+                            : !congruent ? "dst and src start at different offsets inside a host page"
+                            : !want ? "the host page around the request holds pages that are not free" : NULL;
+        void *al = want ? plat_mem_alias_at((void *)(uintptr_t)slo, (size_t)dalen, (void *)(uintptr_t)dlo) : NULL;
+        if (!al && want) {   // a mod asked for a module's pages and the host could not share them: the copy answers it and says what it costs
+            if (!why) why = errno == EEXIST ? "a live alias of this module already covers part of the span, and moving it again would cut that alias in half" : "the move failed";
+            LOG("[RED] MapProcessMemory could not alias %#llx +%#llx (%s, errno=%d): a copy instead, which loses any write the mod makes through it", (unsigned long long)src, (unsigned long long)size, why, errno);
+        }
+        if (!al) {   // the snapshot: fresh anonymous pages at dst holding a copy of the source, good for a reader and only for a reader. After a failed
+                     // alias the span may already be the memfd's and left read-write, which is what the line above says with errno
+            if (mprotect((void *)dst, size, PROT_READ | PROT_WRITE | PROT_EXEC)) { int e = errno; pthread_mutex_unlock(&g_map_lock); LOG("[RED] MapProcessMemory mprotect %#llx+%#llx errno=%d", (unsigned long long)dst, (unsigned long long)size, e); regs[0] = 0xD401; return 0; }
+            dm_guest_write_prepare((void *)dst, size);
+            memcpy((void *)dst, (void *)src, size);
+            map_add(dst, size, src, 0x0B/*MappedMemory*/, 0);   // QueryMemory reports it; UnmapProcessMemory finds it
+            pthread_mutex_unlock(&g_map_lock);
+            { static _Atomic int nl; if (atomic_fetch_add(&nl, 1) < 16) LOG("MapProcessMemory %#llx <- %#llx +%#llx (snapshot)", (unsigned long long)dst, (unsigned long long)src, (unsigned long long)size); }
+            regs[0] = 0; return 0;
+        }
+        // The alias is in place. The pages holding the host's own words get private copies inside it - the key page the loader installed, and any host
+        // page outside the module's text - with one deliberate exception: the module's executable text stays shared. Writing text is the whole job of a
+        // code mod (exl::hook::nx64::Hook stores its trampoline through the alias and then compares the two views), and pages that merely *contain* a
+        // rewriter word are common: 3,190 of main's 13,375 text pages carry one of its 104,184 changed bytes, so sealing them would put each patch in a
+        // copy, fail the comparison, and bring back the break the alias exists to remove. A mod that patches over a site the rewriter changed takes back
+        // the file's own instruction, which is what the console lets it do; those pages are counted in the log line so a hook that stops working can be
+        // traced to one instead of being invisible. A module with no changed-word list for its build is left shared as well.
+        uint64_t ihead = slo - (uint64_t)(uintptr_t)smod->base;   // the image offset the aliased span starts at
+        int own = 0, shared = 0, unknown = 0, seal_fail = 0;
+        for (uint64_t o = 0; o + pg <= dalen; o += pg) {
+            int r = dm_host_word_page(smod, ihead + o);
+            if (r < 0) { unknown = 1; continue; }
+            if (r != 1) continue;
+            if (ihead + o < smod->text_end) { shared++; continue; }   // the module's own text: shared, as above
+            if (plat_mem_alias_private(al, (uint64_t)(uintptr_t)slo, o, (size_t)pg)) seal_fail++;   // the page would stay writable through the alias
+            else own++;
+        }
+        if (seal_fail) {   // hand out a map whose host-owned pages are writable, or none: the second. The alias at dst is removed, which leaves a hole in
+                           // the guest's free window (it had reserved the range PROT_NONE, so the guest sees it unmade and can map it again), and the source
+                           // keeps its pages, which are the memfd's now and still hold what the host put there
+            int e = errno;
+            munmap((void *)(uintptr_t)dlo, (size_t)dalen);
+            pthread_mutex_unlock(&g_map_lock);
+            LOG("[RED] MapProcessMemory %#llx <- %s+%#llx +%#llx refused: %d host-owned page(s) could not be made private (errno=%d)", (unsigned long long)dst, smod->name, (unsigned long long)ihead, (unsigned long long)size, seal_fail, e);
+            regs[0] = 0xD401; return 0;
+        }
+        if (unknown) LOG("[RED] MapProcessMemory %#llx <- %#llx +%#llx: no changed-word list of %s's build %s, so the alias shares the rewriter's sites", (unsigned long long)dst, (unsigned long long)src, (unsigned long long)size, smod->name, smod->build_id);
+        map_add(dst, size, src, 0x0B/*MappedMemory*/, 1);
+        pthread_mutex_unlock(&g_map_lock);
+        { static _Atomic int nl; if (atomic_fetch_add(&nl, 1) < 16) LOG("MapProcessMemory %#llx <- %s+%#llx +%#llx (alias, %d host page%s sealed, %d shared over a rewriter site%s)", (unsigned long long)dst, smod->name, (unsigned long long)ihead, (unsigned long long)size, own, own == 1 ? "" : "s", shared, shared == 1 ? "" : "s"); }
+        regs[0] = 0; return 0;
+    }
+    case 0x75: {  // UnmapProcessMemory(dst X0, handle X1, src X2, size X3): the mapping goes away; the source keeps its own pages
+        uint64_t dst = regs[0], hnd = regs[1], src = regs[2], size = regs[3];
+        int self = !hnd || hnd == 0xffff8001;
+        uint32_t result = !self ? 0xDC01 : (dst & 0xfff) || (size & 0xfff) ? 0xCC01
+                        : size > UINT64_MAX - dst ? 0xD401
+                        : dm_guest_as_contains(dst) && dm_guest_as_contains(dst + size - 1) ? 0 : 0xDC01;
+        pthread_mutex_lock(&g_map_lock);
+        int k = result ? 0 : map_find(dst, size), alias = 0;
+        // The mapping is named by all three of its addresses: an unmap that disagrees about the source is not the one this table made (the entry
+        // keeps the src the 0x74 that made it was given), and taking a mapping the caller did not make would pull pages out from under it
+        if (!result && (!k || g_map[k - 1].base != dst || g_map[k - 1].size != size)) { result = 0xD401; }
+        else if (!result && g_map[k - 1].src != src) { result = 0xD401; LOG("[RED] UnmapProcessMemory %#llx +%#llx names src %#llx, which mapped it here as %#llx: refused", (unsigned long long)dst, (unsigned long long)size, (unsigned long long)src, (unsigned long long)g_map[k - 1].src); }
+        else if (!result) { alias = g_map[k - 1].alias; map_del(k - 1); }
+        // An alias is a second mapping of the memfd, so it is removed (munmap): mprotect cannot drop a shared view, and the source's own mapping
+        // stays under it because the move kept its address. A snapshot's pages are the mapping, so they are closed as before
+        else if (!result && alias) {
+            // Free the pages only when no remaining record names a range inside them. On a host whose pages are bigger than Horizon's the first group
+            // of a page makes the mapping and the groups after it are records over it (alias 2), so an unmap must not take the shared page out from
+            // under them; and the LAST unmap of that page - whoever was unmapped first, in either order - has to release it, or a page of a module
+            // stays read-write forever and a later MapMemory at that address is refused against the host's own left-over mapping
+            uint64_t mask = plat_page_size() - 1;
+            uint64_t l = dst & ~mask, hn = ((dst + size + mask) & ~mask) - l;
+            int others = 0;
+            for (int i = 0; i < g_nmap; i++) if (g_map[i].alias && g_map[i].base < l + hn && g_map[i].base + g_map[i].size > l) others++;
+            if (others) LOG("UnmapProcessMemory %#llx +%#llx leaves the host page %#llx+%#llx in place: %d other group(s) name a range inside it", (unsigned long long)dst, (unsigned long long)size, (unsigned long long)l, (unsigned long long)hn, others);
+            else if (munmap((void *)l, (size_t)hn)) { LOG("[RED] UnmapProcessMemory munmap %#llx+%#llx errno=%d", (unsigned long long)l, (unsigned long long)hn, errno); result = 0xD401; }
+        }
+        else if (!result && mprotect((void *)dst, size, PROT_NONE)) { LOG("[RED] UnmapProcessMemory mprotect %#llx+%#llx errno=%d", (unsigned long long)dst, (unsigned long long)size, errno); result = 0xD401; }
+        pthread_mutex_unlock(&g_map_lock);   // held across the removal: a concurrent map at the same dst must not open pages over the unmap
+        { static _Atomic int nl; if (atomic_fetch_add(&nl, 1) < 8 || result) LOG("UnmapProcessMemory x0=%#llx x1=%#llx x2=%#llx x3=%#llx -> %s", (unsigned long long)regs[0], (unsigned long long)regs[1], (unsigned long long)regs[2], (unsigned long long)regs[3], result ? "refused" : "ok"); }
+        regs[0] = result; return 0;
+    }
     case 0x27: {  // OutputDebugString(str, len)
         if (g_flag.dbg) fprintf(stderr, "[guest] %.*s\n", (int)regs[1], (char *)regs[0]);
         regs[0] = 0; return 0;
@@ -855,7 +1141,14 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
         regs[0] = 0; regs[1] = v; return 0;
     }
     default:
-        if (!g_seen[num & 0xff]) { g_seen[num & 0xff] = 1; LOG("SVC %#x x0=%#llx x1=%#llx x2=%#llx (placeholder returns success)", num, regs[0], regs[1], regs[2]); }
+        {   // every hit, not once per number: the caller names the intended semantics far more often than the number does (nx3 review 2026-11-26)
+            module_t *mm = module_of((void *)orig_addr);
+            char who[40]; if (regs[99]) guest_caller(regs, who, sizeof who, &(uint64_t){0});
+            if (!g_seen[num & 0xff]) g_seen[num & 0xff] = 1;
+            LOG("[RED] SVC %#x (placeholder returns success) at %s+%#llx caller %s: x0=%#llx x1=%#llx x2=%#llx x3=%#llx", num,
+                mm ? mm->name : "?", (unsigned long long)orig_addr, (regs[99] ? who : ""),
+                (unsigned long long)regs[0], (unsigned long long)regs[1], (unsigned long long)regs[2], (unsigned long long)regs[3]);
+        }
         regs[0] = 0; return 0;
     }
 }
