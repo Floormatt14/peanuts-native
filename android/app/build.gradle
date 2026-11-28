@@ -87,7 +87,10 @@ def shaderKeysOf = { String game ->
 }
 def shaderTotalOf = { String game -> shaderKeysOf(game).size() }
 def nxRewriter = { def m = (new File(repo, 'scripts/pack_android.py').text =~ /(?m)^REWRITER = \(([^)]*)\)/); if (!m.find()) throw new GradleException('scripts/pack_android.py has no REWRITER tuple'); (m.group(1) =~ /'([^']+)'/).collect { it[1] }.join(' ') }()
-def shaderInputsOf = { String game -> try { def r = providers.exec { commandLine('python3', new File(repo, 'dm/gfx/tools/dmsh_chain.py').path, '--inputs'); environment('DM_GAME', game); ignoreExitValue = true }.standardOutput.asText.get().trim(); r ==~ /[0-9a-f]{12}/ ? r : 'unknown' } catch (Exception e) { 'unknown' } }
+// The shader chain's inputs digest comes from a Python tool: resolve the interpreter rather than naming python3, which does not exist on Windows
+def pyExe = ['python3', 'python', 'py -3'].collect { it.split() }.find { c -> try { providers.exec { commandLine(c + ['--version']); ignoreExitValue = true }.result.get().exitValue == 0 } catch (Exception e) { false } }
+def pyCmd = pyExe ?: ['python3']   // every token: 'py -3' runs the wrong interpreter if only the first is kept
+def shaderInputsOf = { String game -> try { def r = providers.exec { commandLine(pyCmd + [new File(repo, 'dm/gfx/tools/dmsh_chain.py').path, '--inputs']); environment('DM_GAME', game); ignoreExitValue = true }.standardOutput.asText.get().trim(); r ==~ /[0-9a-f]{12}/ ? r : 'unknown' } catch (Exception e) { 'unknown' } }
 // The games' profiles as the launcher reads them (Profile.java): one line per game, tab-separated: title ID, name, the shader count Prepare translates (shaderTotalOf:
 // vk_android_build.py's total), the shader inputs digest (dmsh_chain.py --inputs: a pack's library is current only when its stamp
 // shaders/v-<V>/inputs.tsv names it, as pack_android.py's library_current asks; "unknown" without a Python 3 at build time: the launcher then checks the library's path
