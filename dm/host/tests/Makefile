@@ -199,8 +199,9 @@ fs-directory: $(B)/t_fs_directory
 	TMPDIR="$(abspath $(B))" $(B)/t_fs_directory
 run: fs-directory
 # DM_FSLOG on an image mount (a .nup game): the log's file exists and names the image files. Its own binary: fslog_init() latches once per process
-# Built and run on the phone 2026-11-27 (Manager): the NDK clang for aarch64-linux-android33, sources as here plus ../plat/plat_android.c, run from
-# /data/local/tmp - 8 checks 0 failed with this fix, 8 checks 3 failed with fslog_init() put back where it was
+# The Android leg is not this recipe: build t_fs_fslog.c t_fs_stub.c ../hle_bigstack.c ../save_sync.c ../plat/plat_android.c with the NDK clang
+# for aarch64-linux-android33 and run it from /data/local/tmp (../plat/plat_android.c is what supplies plat_sha256_* and the xattr calls).
+.PHONY: fs-fslog
 $(B)/t_fs_fslog: t_fs_fslog.c t_fs_stub.c ../hle_fs.c ../romfs_image.h ../save_sync.c ../save_sync.h ../hle_bigstack.c ../hle.h ../dm.h $(GAME_H) | $(B)
 	$(CLANG) -O1 -g -Wall -Wno-unused-function -I.. $(GINC) -o $@ t_fs_fslog.c t_fs_stub.c ../hle_bigstack.c ../save_sync.c
 fs-fslog: $(B)/t_fs_fslog

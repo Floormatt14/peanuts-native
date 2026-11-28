@@ -42,6 +42,7 @@ uint64_t guest_ns(void) { return 0; }
 uint64_t guest_ticks(void) { return 0; }
 uint64_t dm_entropy64(void) { return 0; }
 int thr_limit_used(void) { return 0; }
+int dm_host_word_page(module_t *m, uint64_t off) { (void)m; (void)off; return -1; }   // fixture: no rewriter table, so the caller treats the page as unknown and leaves it shared. A table-driven stub is the follow-up that exercises the private-overlay arm of 0x74.
 int dm_ue_heap_owns(uint64_t a, uint64_t n) { (void)a; (void)n; return 0; } // No Unreal allocator is installed in this fixture.
 void dm_ue_heap_why(uint64_t a, uint64_t n, char *buf, size_t len) { (void)a; (void)n; snprintf(buf, len, "no Unreal allocator in this fixture"); }
 // This fixture calls the SVC dispatcher directly, without rewritten guest gates.

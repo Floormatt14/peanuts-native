@@ -2,6 +2,7 @@
 // The code area (original text and patch area) is set to read-only+execute as soon as it is copied in, and from then on the loader only writes data: on iOS these two blocks must be embedded as is as signed code segments.
 #include <pthread.h>
 #include "dm.h"
+#include "seal_end.h"
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -1023,25 +1024,6 @@ static void fpslocker_seal(module_t *m) {
 int dm_fpslocker_plan_active(void) { for (int i=0;i<g_nmod;i++) if (g_mod[i].fpslocker_active) return 1;return 0; }
 static int fpslocker_clock_selected(void) { for (int i=0;i<g_nmod;i++) if (g_mod[i].fpslocker_clock) return 1;return 0; }
 
-// How far the read-only+execute seal of a module's code reaches. The layout is 16 KB granular, so the seal rounds
-// text_end up to it, which is where the segment table puts ro for every module whose segments are far enough apart.
-// It must stop before the data segment, though: the header puts data at data_off, a console maps it rw, and the
-// module's own relocations write there at load time (relocate()). Rounding on 16 KB alone sealed rtld's data and
-// bss along with its text - ro sits only 4 KB above its text end - so the first R_AARCH64_RELATIVE store faulted.
-// Clamping at data_off is the host's own page boundary: a page holding the end of text and the start of data stays
-// writable, which is what the comment below already says should happen. rx == 0 means a host page is wider than
-// everything before data, so nothing can be sealed: say so, because writes to that module's code go unnoticed.
-uint64_t dm_seal_end(const module_t *m) {   // one rule, also the QueryMemory model (hle_svc.c module_data_query)
-    uint64_t pg = (uint64_t)getpagesize();
-    uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;
-    if (m->data_off && m->data_off < rx) {
-        uint64_t d = m->data_off & ~(pg - 1);
-        if (d < rx) rx = d;
-    }
-    if (!rx) LOG("[RED] %s: its text and data share a host page, so nothing is sealed and writes to its code are not caught\n", m->name);
-    return rx;
-}
-
 // Seal the code area immediately after copying into anonymous pages (16 KB pages): [0, text_end) and the patch area are read-only+execute, and from then on any write to the code area crashes on the spot;
 // what lies between (ro and data on the same page can only go together) is writable
 static void map_image(module_t *m, const char *dir) {
@@ -1061,8 +1043,7 @@ static void map_image(module_t *m, const char *dir) {
         free(raw); install_key_page(m); window_apply(m); fiber_pac_apply(m); pac_patch_text(m); rt_pool_apply(m); option_apply_patches(m); fpslocker_apply_plan(m);
         if (bl && mprotect(m->base + m->back_off, bl, PROT_READ | PROT_EXEC)) die("%s mprotect back patch", m->name);
         uint64_t rx = dm_seal_end(m);
-    if (!rx) LOG("[RED] %s: its text and data share a host page, so nothing is sealed and writes to its code are not caught", m->name);
-        if (!rx) LOG("[RED] %s: its text and data share a host page, so nothing is sealed and writes to its code are not caught", m->name);
+        if (!rx) LOG("[RED] %s: its text and data share a host page, so nothing is sealed and writes to its code go unnoticed", m->name);
         if (rx && mprotect(m->base, rx, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);
         if (mprotect(a, m->patch_len, PROT_READ | PROT_EXEC)) die("%s mprotect patch", m->name);
         if (pre > m->patch_len && mprotect(a + m->patch_len, pre - m->patch_len, PROT_NONE)) die("%s mprotect gap", m->name);
@@ -1074,6 +1055,7 @@ static void map_image(module_t *m, const char *dir) {
     if (m->base == MAP_FAILED) die("%s mmap", m->name);
     memcpy(m->base, raw, sz); free(raw); install_key_page(m); window_apply(m); fiber_pac_apply(m); pac_patch_text(m); rt_pool_apply(m); option_apply_patches(m); fpslocker_apply_plan(m);
     uint64_t rx = dm_seal_end(m);
+    if (!rx) LOG("[RED] %s: its text and data share a host page, so nothing is sealed and writes to its code go unnoticed", m->name);
     if (rx && mprotect(m->base, rx, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);
     uint64_t po = m->patch_off & ~0x3FFFull;
     if (mprotect(m->base + po, m->size - po, PROT_READ | PROT_EXEC)) die("%s mprotect patch", m->name);

@@ -183,7 +183,7 @@ int dm_host_word_page(module_t *m, uint64_t off);
 // The module list a pack names for itself (pack.tsv "modules"), and the loader's text seal, shared with hle_svc.c's
 // QueryMemory model so the mapping and the report cannot carry separate copies of the rule (dm/games/README.md).
 #define DM_MODULE_NAMES 8   // dm/peanuts/profile/profile_rt.h DM_PROFILE_MODULES_CAP: the profile format's own slots
-uint64_t dm_seal_end(const module_t *m);   // loader.c: where a module's read-only+execute text ends
+// dm_seal_end lives in seal_end.h (inline): loader.c maps with it and hle_svc.c reports QueryMemory from it.
 
 void dm_cheats_init(void);            // Called once in host_preload after loading the modules (main.c): reads DM_CHEATS and friends, loads the build's file
 void dm_cheats_present(void);         // Per presented frame (hle_nvn.c presents): applies the enabled cheats once
