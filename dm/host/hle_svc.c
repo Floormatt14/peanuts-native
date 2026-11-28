@@ -1,6 +1,7 @@
 // Horizon kernel system calls (triggered by the SDK runtime once the SDK is loaded). Only what the P1 boot chain needs is implemented: memory layout + heap + query + debug output + timing.
 // Register convention: inputs w1.. / outputs w0=Result, x1=value (GetInfo / SetHeapSize), consistent with the public Horizon ABI.
 #include "dm.h"
+#include "seal_end.h"
 #include <sys/mman.h>
 #include "plat/plat_guestmap.h"
 #include <errno.h>
@@ -754,7 +755,7 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
         regs[0] = 0; regs[1] = 0;
         {   // diagnostics: the module arena and any wrap answer (Pokemon Compass's subsdk9 walks these; a wrong arm here breaks its claim math)
             static _Atomic int nq;
-            if (addr >= (uint64_t)g_mod[0].base && addr < (uint64_t)g_mod[0].base + (1ULL << 32) || base + size == 0)
+            if ((addr >= (uint64_t)g_mod[0].base && addr < (uint64_t)g_mod[0].base + (1ULL << 32)) || base + size == 0)
                 if (atomic_fetch_add(&nq, 1) < 40) LOG("QueryMemory %#llx -> [%#llx+%#llx] state=%d perm=%d", (unsigned long long)addr, (unsigned long long)base, (unsigned long long)size, (int)state, (int)perm);
         }
         return 0;

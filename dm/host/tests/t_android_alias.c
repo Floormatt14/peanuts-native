@@ -165,6 +165,7 @@ int main(void) {
         patch_ret(al3, 25);
         CHECK(!memcmp(al, al3, 8), "and the other way round");
         if (exec) CHECK(runs_seven() == 25, "and the original executes the second alias's write");
+        else printf("SKIP and the original executes the second alias's write (no anonymous exec here)\n");
         // a sub-range of a moved span aliases from the same file too
         void *sub = plat_memalias_at(g_base + TEXT + RODATA + GAP, DATA, NULL, "t-alias7");
         CHECK(sub != NULL && !memcmp(sub, g_base + TEXT + RODATA + GAP, DATA), "a sub-range of a moved span shares its backing file");
