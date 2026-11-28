@@ -511,42 +511,83 @@ static int mem_read(uint64_t addr, uint64_t len, uint64_t *out) {
     return 0;
 }
 
-// The rewriter's list of main's text words whose instructions no longer run as the file has them (patch_nso.py
+// The rewriter's list of a module's text words whose instructions no longer run as the file has them (patch_nso.py
 // <name>.changed.tsv: the words it changed, the windows and spin waits whose copies run instead), as sorted runs of
-// image offsets; read once, when a cheat file is first picked. -1: no list beside the modules (an older rewriter's
-// output) or one of another build, and then no text word can be shown to be the game's own
-static uint32_t (*g_changed)[2];   // {offset, length} runs
-static int g_nchanged, g_changed_state;   // state 0 not read yet, 1 read, -1 missing or wrong
+// image offsets, one table per module, read the first time anyone asks about that module. A table whose state is -1 (no list
+// beside the modules of an older rewriter, or one made for another build) means no word can be shown to be the game's own:
+// the cheat VM then refuses code writes, and svc MapProcessMemory aliases nothing privately.
+// Two callers ask: a cheat writing main's text (main_write_check), and a guest aliasing a page-group of a module it may patch
+// (hle_svc.c case 0x74, which makes the pages holding such words private inside the alias instead).
+typedef struct { char name[16]; uint32_t (*runs)[2]; int n, cap, state; } changed_tab;   // runs are {image offset, length in bytes} as patch_nso.py writes them (changed_runs coalesces by +4); state 0 unread, 1 read, -1 missing
+#define CHANGED_TABS 24   // a game's loaded modules; a pack with more still works, it just cannot say which words are the rewriter's
+static changed_tab g_ctab[CHANGED_TABS]; static int g_nctab;
 
-static void changed_load(void) {
-    if (g_changed_state) return;
-    g_changed_state = -1;
-    char p[1100]; snprintf(p, sizeof p, "%s/main.changed.tsv", dm_main_dir());
+static changed_tab *changed_get(module_t *m) {
+    if (!m) return NULL;
+    for (int i = 0; i < g_nctab; i++) if (!strcmp(g_ctab[i].name, m->name)) return &g_ctab[i];
+    if (g_nctab >= CHANGED_TABS) return NULL;
+    changed_tab *t = &g_ctab[g_nctab++]; t->state = -1; snprintf(t->name, sizeof t->name, "%s", m->name);
+    int main_mod = (m == g_main_mod);
+    char p[1100]; snprintf(p, sizeof p, "%s/%s.changed.tsv", dm_main_dir(), m->name);
     FILE *f = fopen(p, "r");
-    if (!f) { LOG("[RED] cheats: no %s (the modules come from an older rewriter): code writes are refused; rewrite them with dm/tools/patch_nso.py", p); return; }
-    char line[256], bid[40] = ""; int cap = 0; unsigned long off, len;
+    if (!f) {
+        if (main_mod) LOG("[RED] cheats: no %s (the modules come from an older rewriter): code writes are refused; rewrite them with dm/tools/patch_nso.py", p);
+        else LOG("%s: no %s beside the modules: its rewriter words are unknown", m->name, m->name);
+        return t;
+    }
+    char line[256], bid[40] = ""; unsigned long off, len;
     while (fgets(line, sizeof line, f)) {   // NOLINT(clang-analyzer-unix.BlockInCriticalSection): a file load under the cheats lock; the per-frame pass only trylocks it, so a load never stalls a frame
         if (sscanf(line, "# BUILD_ID %39s", bid) == 1) continue;
         if (sscanf(line, "%lx %lx", &off, &len) != 2) continue;
-        if (g_nchanged == cap) {
-            cap = cap ? cap * 2 : 1024;
-            uint32_t (*grown)[2] = realloc(g_changed, (size_t)cap * sizeof *g_changed);
-            if (!grown) { fclose(f); g_nchanged = 0; return; }   // state -1: code writes stay refused
-            g_changed = grown;
+        if (t->n == t->cap) {
+            t->cap = t->cap ? t->cap * 2 : 1024;
+            uint32_t (*grown)[2] = realloc(t->runs, (size_t)t->cap * sizeof *t->runs);
+            if (!grown) { fclose(f); t->n = 0; return t; }   // state -1: the words stay unknown
+            t->runs = grown;
         }
-        g_changed[g_nchanged][0] = (uint32_t)off; g_changed[g_nchanged][1] = (uint32_t)len; g_nchanged++;
+        t->runs[t->n][0] = (uint32_t)off; t->runs[t->n][1] = (uint32_t)len; t->n++;
     }
     fclose(f);
-    if (strcasecmp(bid, g_main_mod->build_id)) { LOG("[RED] cheats: %s is for build %s, not main's %s: code writes are refused", p, bid, g_main_mod->build_id); g_nchanged = 0; return; }
-    g_changed_state = 1;
-    LOG("cheats: %d runs of text words the rewriter changed or moved (code writes into them are refused)", g_nchanged);
+    if (strcasecmp(bid, m->build_id)) {
+        if (main_mod) LOG("[RED] cheats: %s is for build %s, not main's %s: code writes are refused", p, bid, m->build_id);
+        else LOG("[RED] %s: %s.changed.tsv is for build %s, not %s: its rewriter words are unknown", m->name, m->name, bid, m->build_id);
+        t->n = 0; return t;
+    }
+    t->state = 1;
+    if (main_mod) LOG("cheats: %d runs of text words the rewriter changed or moved (code writes into them are refused)", t->n);
+    else LOG("%s: %d runs of text words the rewriter changed or moved", m->name, t->n);
+    return t;
 }
 
-// The first changed run that [off, off + len) overlaps, or -1 (the runs are sorted and never overlap each other)
-static int changed_hit(uint64_t off, uint64_t len) {
-    int lo = 0, hi = g_nchanged;
-    while (lo < hi) { int mid = (lo + hi) / 2; if ((uint64_t)g_changed[mid][0] + g_changed[mid][1] <= off) lo = mid + 1; else hi = mid; }
-    return lo < g_nchanged && g_changed[lo][0] < off + len ? lo : -1;
+static changed_tab *main_tab(void) { return changed_get(g_main_mod); }   // the cheat path's table (and the unit test's)
+
+static void changed_load(void) { changed_get(g_main_mod); }   // the cheat path's entry point: main's table, read once
+
+// The first changed run that the image-byte range [off, off + len) overlaps, or -1 (the runs are sorted and never overlap each other)
+static int changed_hit_tab(const changed_tab *t, uint64_t off, uint64_t len) {
+    int lo = 0, hi = t->n;
+    while (lo < hi) { int mid = (lo + hi) / 2; if ((uint64_t)t->runs[mid][0] + t->runs[mid][1] <= off) lo = mid + 1; else hi = mid; }
+    return lo < t->n && t->runs[lo][0] < off + len ? lo : -1;
+}
+static int changed_hit(uint64_t off, uint64_t len) {   // -2: this build's list could not be read, so no word is provably the game's own
+    changed_tab *t = main_tab();
+    if (!t || t->state != 1) return -2;
+    return changed_hit_tab(t, off, len);
+}
+
+// Host-owned bytes inside one host page of a module's image: a word patch_nso.py rewrote (its instruction now runs from a copy or does
+// nothing at all, so the game's original word there must not be written back), or a byte of the key page the loader installed. Only the
+// page's protection is the question, not what is on it: reads of these pages through an alias are still correct. 1 = the page holds one.
+// -1 when the module's rewriter list could not be read, which the caller treats as unknown rather than clear.
+int dm_host_word_page(module_t *m, uint64_t off) {
+    if (!m) return 0;
+    uint64_t pg = plat_page_size(); if (pg < 0x1000) pg = 0x1000;
+    if (off + pg > m->key_page_off && off < m->key_page_off + m->key_page_size) return 1;   // the host's key page
+    changed_tab *t = changed_get(m);
+    if (!t) return -1;   // no table slot for this module: nothing can be said about its words, which the caller treats as unknown
+    if (t->state != 1) return t->state == -1 ? -1 : 0;   // -1: no list of this build; 0 (state 0, unread) cannot happen here
+    int k = changed_hit_tab(t, off, pg);
+    return k >= 0 ? 1 : 0;
 }
 
 // Cheats writing into main's image (dmnt's WriteCheatProcessMemoryUnsafe on this host). Only the Switch's own image is
@@ -574,11 +615,12 @@ static int main_write_check(cheat_t *c, uint64_t addr, uint64_t len) {
             cheat_kill(c, "%s", PLAT_IOS ? "code writes are not possible on the iPhone (the app's signed code pages)" : "code write without the writable alias of main");
             return -1;
         }
-        int k = g_changed_state == 1 ? changed_hit(off, len) : -2;
+        int k = changed_hit(off, len);
         if (k == -2) { cheat_kill(c, "code write refused: no rewriter list of changed words (main.changed.tsv) for this build"); return -1; }
         if (k >= 0) {
+            changed_tab *t = main_tab();
             cheat_kill(c, "writes main+0x%llX, which the rewriter changed or moved (main+0x%X..+0x%X)", (unsigned long long)off,
-                       g_changed[k][0], g_changed[k][0] + g_changed[k][1]);
+                       t->runs[k][0], t->runs[k][0] + t->runs[k][1]);
             return -1;
         }
     }

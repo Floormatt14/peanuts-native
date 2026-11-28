@@ -263,7 +263,7 @@ int main(void) {
     CHECK(!dm_cheat_on_at(yoff) && rd32(0x100) == 0xD503201F && !strcmp(get("1111111111111111.enabled"), ""), "the restore runs one pass, then turns itself off");
     put("1111111111111111.enabled", "Y - off\n"); load_all();
     CHECK(dm_cheat_on_at(yoff) && !dm_cheat_on_at(yon), "a saved state is kept as it is (a hand-made file's off entry the player left on)");
-    CHECK(g_tick_started && g_changed_state == 1 && g_nchanged == 2, "a loaded file starts the idle thread and reads the rewriter's list");
+    CHECK(g_tick_started && main_tab()->state == 1 && main_tab()->n == 2, "a loaded file starts the idle thread and reads the rewriter's list");
 
     // ---- code writes the rewriter's sites forbid, and the host's pages past the image ----
     wr32(0x304, 0x14000123);   // the rewriter's branch to its stub
@@ -283,11 +283,11 @@ int main(void) {
     CHECK(dm_cheat_kind_at(key) == 2 && strstr(dm_cheat_why_at(key), "past the game's image"), "a write at the key page (past the image) is refused");
     wr32(0x308, 0);
     // without a list (an older rewriter's modules), no text word can be shown safe: code writes are refused, data is not
-    g_changed_state = -1;
+    main_tab()->state = -1;
     fresh("nolist", "[Code]\n04000000 00000308 D503201F\n[Data]\n04000000 00004300 00000005\n");
     load_all(); on_and_pass(at("Code", 0)); on_and_pass(at("Data", 0));
     CHECK(rd32(0x308) == 0 && strstr(dm_cheat_why_at(at("Code", 0)), "main.changed.tsv") && rd32(0x4300) == 5, "without the rewriter's list code writes are refused, data writes are not");
-    g_changed_state = 1;
+    main_tab()->state = 1;
 
     // ---- the meta file: values, "set", never-decrease, left-outs, the version, the dry run ----
     fresh("meta", "[Gold]\n04000000 00004090 000001F4\n[HP keeps]\n[Patch]\n14050000 00000200 00000000\n04000000 00000200 52800040\n20000000\n");
@@ -785,7 +785,7 @@ int main(void) {
     {
         // The game's own words: STR W8 (money), B.LS (berries), FMOV S0, #1.0 (speed), padding (a code cave), a word for a cheat that dies
         wr32(0x400, 0xB9004008); wr32(0x440, 0x54000949); wr32(0x500, 0x1E2E1000); wr32(0x600, 0); wr32(0x604, 0); wr32(0x410, 0x2A0003E0);
-        g_changed_state = 1; pn_forget(); stops = stop_fail = stood_inside = 0;
+        main_tab()->state = 1; pn_forget(); stops = stop_fail = stood_inside = 0;
         const char *zt =
             "[Restore Code]\n04000000 00000400 B9004008\n"   // a cheat file's entry that puts the original back, ahead of the cheats
             "[Money]\n04000000 00000400 B9004009\n"
