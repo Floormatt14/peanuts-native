@@ -33,6 +33,35 @@ Select the tested Mac 1.0.0 route with
   at 59.85 Hz. The player selected Stop before the opening reached free movement.
 <!-- PEANUTS end -->
 
+## With the Compass mod
+
+Pokémon Compass v2.1.1.1 (Violet Standalone) is an exl / EmuiineX mod: one
+module, `exefs/subsdk9`, 93,829 bytes, build `3933a374b51f6581d50c6fe1ebd88088`,
+text `0x1f780`, ro `0x20000`..`0x279f0`, data `0x28000`..`0x2b608`, bss
+`0x119f8`. It calls `MapProcessMemory` (0x74) and `UnmapProcessMemory` (0x75),
+which `dm/host/hle_svc.c` answers with a real alias: the module's span is moved
+into a memfd and mapped a second time at the address the mod chose
+([memory](../../../docs/reference/memory.md#svc-mapprocessmemory-shares-and-refuses-a-busy-destination)),
+so a write through the alias reaches the game's own pages, which is what its
+`~RwPages` / `Hook` path does (`str [x19],#4`, then a compare of the two views,
+then an icache flush of the original). Inside the alias the pages that hold the
+host's words - this build's `subsdk9.changed.tsv` runs and the key page - get
+private copies, so the mod cannot un-rewrite a site the rewriter made - but the
+module's own text stays shared, because patching text is what the mod does and
+24% of main's text pages carry a changed word (none of the seven hook
+windows' pages does, measured
+against the pack's table). Its own `subsdk9+0 +0x20000` map
+holds all 43 of those runs, so refusing such a map would break a map the mod
+makes on purpose. `DM_SVC_MAP_SNAPSHOT=1` selects the
+old copy for A/B. Not yet run on a phone: the mod reached its page remap and
+stopped there because the refused source was `main`'s hook site computed from
+the wrong module, the pack having no `rtld` while the mod's module table is
+positional
+([memory](../../../docs/reference/memory.md#a-code-mods-module-table-is-positional-so-the-pack-carries-the-games-rtld)).
+The profile names `rtld` first now; the mod's pack has to be built again on the
+phone for that to reach the game, because the launcher only plays a pack whose
+modules each carry the rewriter key file `pack_android.py` writes.
+
 ## What it needs
 
 The same keys as Scarlet's profile, for the same reasons
@@ -116,4 +145,15 @@ No `patches.py`.
 
 ## Found on this game
 
-Nothing new: the findings are Scarlet's ([Found on this game](../0100A3D008C5C000/README.md#found-on-this-game)).
+Nothing new: the findings are Scarlet's ([Found on this game](../0100A3D008C5C000/README.md#found-on-this-game)), except:
+
+- A code mod's module table is positional, so the pack carries the game's
+  `rtld` ([memory](../../../docs/reference/memory.md#a-code-mods-module-table-is-positional-so-the-pack-carries-the-games-rtld)).
+
+### Why the alias had to share text (moved out of the general reference 2026-11-27)
+
+- `main`'s rewriter density: **3,190 of its 13,375 text pages** carry at least one of its 104,184 changed words (23.9%). Sealing text pages that hold a host word would put roughly every fourth patch into a private copy and bring back the `~RwPages` identity break at `subsdk9+0x16110` — which is why the rule is "text stays shared, host-owned non-text pages get copies".
+- The seven Compass hook windows are clean at **page** granularity, not only word granularity: none of `main+0x3b000, 0x4c000, 0x1083000, 0x1141000, 0x114e000, 0x1781000, 0x183b000` carries a changed word. That is what makes the shared-text rule safe on this title; it is not a general proof.
+- `subsdk9+0 +0x20000` (its first map) contains **all 43** of `subsdk9`'s changed words, in 7 text pages — the first map a mod makes is deliberately over its own patched code, so a host that refuses such a map rather than aliasing it privately is wrong by construction.
+- The destination the copy path collided with was `0x47355e0000`, inside `mem_stack`, with the heap starting at `0x4738000000`.
+- The refused claim in the run before the seal fix: source `0x7650369000` = `subsdk9 base + 0x1781ce8` page-aligned, which is the mod's hook constant applied to the wrong table entry — entry 1 was `subsdk9` because `rtld` was missing from the loaded row.

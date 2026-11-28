@@ -28,7 +28,9 @@ depth_mode	zero
 
 # ---- Files ----
 # subsdk0 is NintendoSDK_movie; the host supplies its imported entry points.
-modules	main sdk
+# rtld is named first because the console loads it first: a code mod (the Compass mod's subsdk9) keeps one table entry per mapped module in address order and reads its
+# hook sites as entry 1 + offset, so without rtld in the pack its main-relative sites land on the module that is second here. The host maps its image and never runs it.
+modules	rtld main sdk
 romfs_marker	arc/data.trpfs
 zip_store	.bk2:.bnk:.pck:.trpfd:.trpfs:.metallib
 
