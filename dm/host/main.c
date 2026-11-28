@@ -112,7 +112,7 @@ static void host_preload(int argc, char **argv) {
     }
     { void dm_term_install(void); dm_term_install(); }   // SIGTERM graceful exit (hle_lifecycle.c)
     { void crash_set_dump_hook(void (*)(void)); void svc_thread_dump(void); crash_set_dump_hook(svc_thread_dump); }   // Dump guest thread state on a crash
-    const char *names[argc + DM_GAME_NMOD]; int n = 0;
+    const char *names[argc + DM_MODULE_NAMES]; int n = 0;   // the row's own capacity: a pack may name more modules than the profile lists
     int i = 2;
     for (; i < argc && strcmp(argv[i], "--"); i++) names[n++] = argv[i];
     if (i < argc && !strcmp(argv[i], "--")) for (i++; i < argc && g_argc < 63; i++) g_argv[g_argc++] = argv[i];
@@ -124,7 +124,11 @@ static void host_preload(int argc, char **argv) {
     const char *add = getenv("DM_GAME_ARGS_ADD");   // run-time arguments after those (the Android launcher's engine settings, profile key scene_arg; game_args.h)
     if (add && *add) { g_argc = game_args_add(g_argv, g_argc, 63, strdup(add)); LOG("game arguments added: %s", add); }
     static char pm[512];   // an Android pack names the modules it was made with (pack.tsv "modules"): a game whose registered builds have different module sets loads those of its dump's build
-    if (!n) n = pack_modules(argv[1], pm, sizeof pm, names, DM_GAME_NMOD);
+    if (!n) n = pack_modules(argv[1], pm, sizeof pm, names, DM_MODULE_NAMES);
+    // A row the host used to drop in silence: pack_modules returned 0 when the row held more names than the profile's
+    // count, and the caller then loaded the profile's list - a different module set, chosen by a number from another
+    // file, with nothing in the log. The pack's row describes the pack; the profile is the fallback, not the cap.
+    if (n && n != (int)DM_GAME_NMOD) LOG("[RED] %s: pack.tsv names %d modules, the profile knows %d: loading the pack's list", argv[1], n, (int)DM_GAME_NMOD);
 #ifdef DM_RUNTIME_PROFILE   // PEANUTS: the generic host reads the profile's own module list instead of a static const initialized from the macro
     if (!n) { for (int k = 0; k < (int)DM_GAME_NMOD; k++) names[n++] = g_profile.modules[k]; }
 #else
