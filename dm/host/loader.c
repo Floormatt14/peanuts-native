@@ -24,7 +24,7 @@ int hle_implements(const char *name);
 void gate_register(uint64_t ret_addr, const char *kind, int arg, uint64_t orig);
 
 // K slot check: the main thread reaches the K18 slot through the key page entry the rewritten code reads (plat.h "Guest thread slots")
-static void tsd_check(void) { plat_slot_check(*(uint64_t *)(g_mod[0].base + g_mod[0].key_page_off + g_mod[0].key_idx[KEY_K18] * 8)); }
+static void tsd_check(const module_t *m) { plat_slot_check(*(uint64_t *)(m->base + m->key_page_off + m->key_idx[KEY_K18] * 8)); }
 
 static void build_symhash(module_t *m);
 static void parse_dynamic(module_t *m) {
@@ -1023,6 +1023,25 @@ static void fpslocker_seal(module_t *m) {
 int dm_fpslocker_plan_active(void) { for (int i=0;i<g_nmod;i++) if (g_mod[i].fpslocker_active) return 1;return 0; }
 static int fpslocker_clock_selected(void) { for (int i=0;i<g_nmod;i++) if (g_mod[i].fpslocker_clock) return 1;return 0; }
 
+// How far the read-only+execute seal of a module's code reaches. The layout is 16 KB granular, so the seal rounds
+// text_end up to it, which is where the segment table puts ro for every module whose segments are far enough apart.
+// It must stop before the data segment, though: the header puts data at data_off, a console maps it rw, and the
+// module's own relocations write there at load time (relocate()). Rounding on 16 KB alone sealed rtld's data and
+// bss along with its text - ro sits only 4 KB above its text end - so the first R_AARCH64_RELATIVE store faulted.
+// Clamping at data_off is the host's own page boundary: a page holding the end of text and the start of data stays
+// writable, which is what the comment below already says should happen. rx == 0 means a host page is wider than
+// everything before data, so nothing can be sealed: say so, because writes to that module's code go unnoticed.
+uint64_t dm_seal_end(const module_t *m) {   // one rule, also the QueryMemory model (hle_svc.c module_data_query)
+    uint64_t pg = (uint64_t)getpagesize();
+    uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;
+    if (m->data_off && m->data_off < rx) {
+        uint64_t d = m->data_off & ~(pg - 1);
+        if (d < rx) rx = d;
+    }
+    if (!rx) LOG("[RED] %s: its text and data share a host page, so nothing is sealed and writes to its code are not caught\n", m->name);
+    return rx;
+}
+
 // Seal the code area immediately after copying into anonymous pages (16 KB pages): [0, text_end) and the patch area are read-only+execute, and from then on any write to the code area crashes on the spot;
 // what lies between (ro and data on the same page can only go together) is writable
 static void map_image(module_t *m, const char *dir) {
@@ -1041,8 +1060,10 @@ static void map_image(module_t *m, const char *dir) {
         memcpy(m->base, raw, fl); memcpy(a, raw + fl, sz - bl - fl); if (bl) memcpy(m->base + m->back_off, raw + sz - bl, bl);
         free(raw); install_key_page(m); window_apply(m); fiber_pac_apply(m); pac_patch_text(m); rt_pool_apply(m); option_apply_patches(m); fpslocker_apply_plan(m);
         if (bl && mprotect(m->base + m->back_off, bl, PROT_READ | PROT_EXEC)) die("%s mprotect back patch", m->name);
-        uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;
-        if (mprotect(m->base, rx, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);
+        uint64_t rx = dm_seal_end(m);
+    if (!rx) LOG("[RED] %s: its text and data share a host page, so nothing is sealed and writes to its code are not caught", m->name);
+        if (!rx) LOG("[RED] %s: its text and data share a host page, so nothing is sealed and writes to its code are not caught", m->name);
+        if (rx && mprotect(m->base, rx, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);
         if (mprotect(a, m->patch_len, PROT_READ | PROT_EXEC)) die("%s mprotect patch", m->name);
         if (pre > m->patch_len && mprotect(a + m->patch_len, pre - m->patch_len, PROT_NONE)) die("%s mprotect gap", m->name);
         fpslocker_seal(m);
@@ -1052,8 +1073,8 @@ static void map_image(module_t *m, const char *dir) {
     m->base = module_mmap(m->name, m->size, m->nro);   // PEANUTS: module arena (see above)
     if (m->base == MAP_FAILED) die("%s mmap", m->name);
     memcpy(m->base, raw, sz); free(raw); install_key_page(m); window_apply(m); fiber_pac_apply(m); pac_patch_text(m); rt_pool_apply(m); option_apply_patches(m); fpslocker_apply_plan(m);
-    uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;
-    if (mprotect(m->base, rx, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);
+    uint64_t rx = dm_seal_end(m);
+    if (rx && mprotect(m->base, rx, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);
     uint64_t po = m->patch_off & ~0x3FFFull;
     if (mprotect(m->base + po, m->size - po, PROT_READ | PROT_EXEC)) die("%s mprotect patch", m->name);
     fpslocker_seal(m);
@@ -1122,7 +1143,12 @@ static unsigned xmod_apply(module_t *m, const char *dir, unsigned *into, int ptr
         *w = (*w & 0xFC000000) | ((uint32_t)(d >> 2) & 0x3FFFFFF);
         into[rows[i].to - g_mod]++;
     }
-    if (mprotect(m->base + lo, hi - lo, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);
+    // The reseal stops where the text seal stops: map_image left [dm_seal_end, ...) writable on purpose, so sealing it
+    // here would take a module's first data pages back read-only and fault relocate() on the table it writes into them.
+    uint64_t sx = dm_seal_end(m), hx = hi < sx ? hi : sx;
+    if (hx > lo && mprotect(m->base + lo, hx - lo, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);
+    if (hi > hx) { if (mprotect(m->base + (hx < lo ? lo : hx), hi - (hx < lo ? lo : hx), PROT_READ | PROT_WRITE)) die("%s mprotect data after its cross-module branches", m->name);
+                   LOG("[RED] %s: its cross-module branch table reaches %#llx, past the text seal %#llx: those pages stay writable", m->name, (unsigned long long)hi, (unsigned long long)sx); }
     plat_icache_invalidate(m->base + lo, hi - lo);
     free(rows);
     return (unsigned)n;
@@ -1170,6 +1196,11 @@ static const char *variant_dir(const char *dir, const char *name, char *buf, siz
     return buf;
 }
 
+// The modules load in the order they are named (pack.tsv's modules row, the profile's modules key), which is Horizon's load order. A pack that carries the game's own
+// rtld names it first, and that matters beyond tidiness: code mods enumerate the mapped modules positionally - the Compass mod's mem_layout keeps one entry per module
+// in address order and reads its hook sites as entry 1 plus an offset, entry 1 being main on the console because rtld is loaded first there. With rtld left out (the
+// host has always replaced it) those main-relative sites landed on subsdk9 instead and the mod's RwPages claim fell outside every module (Pokémon Violet, 2026-11-26).
+// rtld is therefore mapped but never run (run_module_inits): the host still plays its role, only its image joins the list the guest reads.
 void load_modules(const char *dir, const char **names, int n) {
     static char vdirs[64][1024]; const char *mdir[64];
     if (n > 64) die("%d modules: the loader takes 64", n);
@@ -1195,7 +1226,7 @@ void load_modules(const char *dir, const char **names, int n) {
     for (int i = 0; i < n; i++) {
         module_t *m = &g_mod[i];
         t = now_ns(); map_image(m, mdir[i]); tm += now_ns() - t;   // On return the code area is already read-only+execute; from here on the loader only writes data
-        if (!i) tsd_check();
+        if (!strcmp(names[i], "main")) tsd_check(m);   // PEANUTS: main, not the first module: a pack that carries rtld (the console's load order) starts with rtld
         t = now_ns(); parse_dynamic(m); tp += now_ns() - t;
         t = now_ns(); register_gates(m, mdir[i]); tg += now_ns() - t;
         LOG("%s: base %p size %#zx", names[i], m->base, m->size);
@@ -1218,6 +1249,9 @@ void load_modules(const char *dir, const char **names, int n) {
 void run_module_inits(void) {
     for (int i = 0; i < g_nmod; i++) {
         module_t *m = &g_mod[i];
+        // rtld is mapped so the guest's module list is the console's (code mods enumerate it positionally: see the "rtld is mapped, never run" note in load_modules),
+        // but the host plays its role, so its DT_INIT and init_array never run
+        if (!strcmp(m->name, "rtld")) { LOG("rtld: mapped, not run (the host plays rtld's role)"); continue; }
         // PEANUTS begin: DM_MOD_INIT_ARRAY=1 (a test switch, off by default): a module without DT_INIT that has an init_array (a mod's own module built with
         // devkitA64, such as Luminescent Platinum's subsdk1: 5 entries, static constructors) gets its entries called here in order. rtld calls DT_INIT only,
         // so by default they do not run, as far as is known on the console either; the switch is for a mod whose globals read as zero without them

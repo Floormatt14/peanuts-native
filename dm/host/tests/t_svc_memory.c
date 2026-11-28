@@ -537,6 +537,24 @@ static void reported_lower(void) {
     assert(info(I_TotalMem) == DM_GAME_APP_POOL && info(I_TotalNonSys) == DM_GAME_APP_POOL && info(I_UsedMem) == used);
     assert(!pages(0, alias, g_alias_cap) && !g_alias_mapped);
 }
+// One alias per page-group is what a host with Horizon-sized pages gives a code mod, but a host whose pages are bigger maps whole pages: the second,
+// third and fourth 4 KiB group of one page would be refused against the first group's own alias, and a mod that maps contiguous groups (its
+// destination is region_start + an offset) then stops at a PROT_NONE window it believes it mapped. alias_covers is what serves those groups from the
+// alias that is already there - the pages hold this source at this offset, so no mapping is made and 0x75 will only drop the record.
+static void aliased_groups(void) {
+    int save = g_nmap;
+    g_map[g_nmap++] = (typeof(g_map[0])){0x10000, 0x4000, 0x40000, 0x0B, 1};   // an alias of src 0x40000 +0x4000 at dst 0x10000
+    assert(alias_covers(0x11000, 0x1000, 0x41000) == 1);   // the next group, same offset in both: the bytes are already there
+    assert(alias_covers(0x10000, 0x4000, 0x40000) == 1);   // the whole group again
+    assert(alias_covers(0x11000, 0x1000, 0x42000) == 0);   // the same address from another source: not the same bytes
+    assert(alias_covers(0x11000, 0x8000, 0x41000) == 0);   // reaches past the alias: only part of it would be the shared one
+    assert(alias_covers(0x0f000, 0x1000, 0x3f000) == 0);   // below it
+    assert(alias_covers(0x20000, 0x1000, 0x50000) == 0);   // nowhere near it
+    g_map[g_nmap++] = (typeof(g_map[0])){0x60000, 0x4000, 0x70000, 0x0B, 0};   // a snapshot, not an alias: its bytes are a copy at dst, nothing shared
+    assert(alias_covers(0x61000, 0x1000, 0x71000) == 0);
+    g_nmap = save;
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--heap-probe")) {
         mem_init();
@@ -550,7 +568,7 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < 8; ++i) { assert(!pthread_join(threads[i], NULL)); assert(addresses[i] == addresses[0]); }
     alias = addresses[0]; stack = info(I_StackAddr); heap = info(I_HeapAddr);
     lazy_commit(); alias_lifecycle(); ownership(); module_sources(); module_back_patch(); failures(); release_fallback(); concurrency(); fragmented_queries();
-    guest_helper(); read_mapped_race();
+    guest_helper(); read_mapped_race(); aliased_groups();
     if (!DM_GAME_MEM_MAP_LIMIT) metadata_limit();
     else reported_lower();
 #ifdef TEST_REAL_DIRTY
