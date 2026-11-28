@@ -52,18 +52,21 @@ static inline int plat_mem_region(uint64_t addr, uint64_t *start, uint64_t *size
     *start = at; *size = sz; *prot = info.protection;   // VM_PROT_* has PROT_*'s bits
     return 0;
 }
-static inline void *plat_mem_alias(void *addr, size_t len) {
+static inline void *plat_mem_alias_at(void *addr, size_t len, void *dst) {
 #if TARGET_OS_IPHONE
-    (void)addr; (void)len; return NULL;   // the app's signed code pages: no mapping can make them writable
+    (void)addr; (void)len; (void)dst; return NULL;   // the app's signed code pages: no mapping can make them writable
 #else
-    mach_vm_address_t dst = 0; vm_prot_t cur = 0, mx = 0;
-    kern_return_t kr = mach_vm_remap(mach_task_self(), &dst, len, 0, VM_FLAGS_ANYWHERE, mach_task_self(), (mach_vm_address_t)(uintptr_t)addr, FALSE, &cur, &mx, VM_INHERIT_SHARE);
+    mach_vm_address_t at = dst ? (mach_vm_address_t)(uintptr_t)dst : 0; vm_prot_t cur = 0, mx = 0;
+    // The caller named the address: it asked for a span it owns (hle_svc.c checked it is not in use), so take it; otherwise anywhere
+    kern_return_t kr = mach_vm_remap(mach_task_self(), &at, len, 0, dst ? VM_FLAGS_FIXED : VM_FLAGS_ANYWHERE,
+                                     mach_task_self(), (mach_vm_address_t)(uintptr_t)addr, FALSE, &cur, &mx, VM_INHERIT_SHARE);
     if (kr) return NULL;
     // The alias's protections are independent of the original mapping's: make it writable once
-    if (mach_vm_protect(mach_task_self(), dst, len, 0, VM_PROT_READ | VM_PROT_WRITE)) { mach_vm_deallocate(mach_task_self(), dst, len); return NULL; }
-    return (void *)(uintptr_t)dst;
+    if (mach_vm_protect(mach_task_self(), at, len, 0, VM_PROT_READ | VM_PROT_WRITE)) { mach_vm_deallocate(mach_task_self(), at, len); return NULL; }
+    return (void *)(uintptr_t)at;
 #endif
 }
+static inline void *plat_mem_alias(void *addr, size_t len) { return plat_mem_alias_at(addr, len, NULL); }
 static inline void plat_icache_invalidate(void *p, size_t len) { sys_icache_invalidate(p, len); }
 static inline size_t plat_page_size(void) { return vm_page_size; }
 static inline void *plat_mem_reserve(size_t size) { void *p = mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0); return p == MAP_FAILED ? NULL : p; }
@@ -74,6 +77,35 @@ static inline int64_t plat_footprint_bytes(void) {
     return task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &cnt) == KERN_SUCCESS ? (int64_t)vi.phys_footprint : -1;
 }
 
+// 1 when nothing in [addr, addr + n) can be read, written or executed: a hole, or a mapping with no protection at all. vm_region_64 gives the
+// next region at or after an address, so a gap is walked over and a PROT_NONE reservation (the guest's free window) counts as idle
+static inline int plat_mem_span_idle(void *addr, size_t n) {
+    uint64_t at = (uint64_t)(uintptr_t)addr, end = at + n;
+    while (at < end) {
+        uint64_t s, sz; int prot;
+        if (plat_mem_region(at, &s, &sz, &prot) || s >= end) return 1;   // nothing left in the range
+        if (prot & (VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE)) return 0;   // pages in use: not ours to place over
+        if (sz == 0 || s + sz <= at) return 0;   // the walk made no progress: assume the worst rather than clobber
+        at = s + sz;
+    }
+    return 1;
+}
+
+static inline int plat_mem_alias_private(void *alias, uint64_t src, uint64_t off, size_t n) {
+#if TARGET_OS_IPHONE
+    (void)alias; (void)src; (void)off; (void)n; return -1;   // no alias of the app's signed pages to make a hole in
+#else
+    mach_vm_address_t at = (mach_vm_address_t)(uintptr_t)alias + off; mach_vm_size_t sz = n;
+    // Drop that part of the shared (VM_INHERIT_SHARE) mapping and take fresh pages of the same address, then copy what was there: the guest
+    // reads the same bytes and writes its own. vm_deallocate on a partial range splits it, as on Linux
+    if (mach_vm_deallocate(mach_task_self(), at, sz)) return -1;
+    mach_vm_address_t got = at;
+    if (mach_vm_allocate(mach_task_self(), &got, sz, VM_FLAGS_FIXED) || got != at) return -1;
+    if (mach_vm_protect(mach_task_self(), at, sz, 0, VM_PROT_READ | VM_PROT_WRITE)) return -1;
+    memcpy((void *)(uintptr_t)at, (const void *)(uintptr_t)(src + off), n);
+    return 0;
+#endif
+}
 struct plat_zone { malloc_zone_t z; };
 static inline plat_zone_t *plat_zone_create(const char *name) { malloc_zone_t *z = malloc_create_zone(0, 0); malloc_set_zone_name(z, name); return (plat_zone_t *)z; }
 static inline void *plat_zone_malloc(plat_zone_t *z, size_t n) { return malloc_zone_malloc((malloc_zone_t *)z, n); }
