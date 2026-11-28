@@ -14,6 +14,7 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include "plat_guestmap.h"
+#include "plat_memalias.h"
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -87,8 +88,14 @@ int plat_mem_region(uint64_t addr, uint64_t *start, uint64_t *size, int *prot) {
     }
     fclose(f); return r;
 }
-// A second view of the same pages needs them to be shared memory: the loader maps modules as private anonymous memory. memfd-backed modules make this a second mmap of the memfd
-void *plat_mem_alias(void *addr, size_t len) { (void)addr; (void)len; RED_ONCE("a writable alias of guest pages is not yet on Android (needs memfd-backed modules, android/PORTING.md)"); return NULL; }
+// A second view of the same pages. Linux has no alias of private memory (mremap moves one), so the range's pages are moved into a memfd
+// and mapped twice: plat_memalias.h. The original keeps its address, its bytes and each range's protection, and the alias is read+write, so
+// a cheat's code write lands on the pages the game runs from without ever making them writable for the game. Checked on the phone by
+// dm/host/tests/t_android_alias.c, which patches a function through the alias and runs it from the original mapping.
+void *plat_mem_alias(void *addr, size_t len) { return plat_memalias_at(addr, len, NULL, "dm-alias"); }
+void *plat_mem_alias_at(void *addr, size_t len, void *dst) { return plat_memalias_at(addr, len, dst, "dm-alias"); }
+int plat_mem_alias_private(void *alias, uint64_t src, uint64_t off, size_t n) { return plat_memalias_private(alias, src, off, n); }
+int plat_mem_span_idle(void *addr, size_t n) { return plat_memalias_span_empty((uint64_t)(uintptr_t)addr, n); }
 void plat_icache_invalidate(void *p, size_t len) { __builtin___clear_cache((char *)p, (char *)p + len); }
 size_t plat_page_size(void) { return (size_t)getpagesize(); }
 // The guest block goes where the Vulkan probe found free space and placed its maps (0x4000000000, 256 GiB into the 39-bit user space), so later placed Vulkan memory

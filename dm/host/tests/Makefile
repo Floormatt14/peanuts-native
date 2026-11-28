@@ -195,6 +195,14 @@ $(B)/t_fs_directory: t_fs_directory.c t_fs_stub.c ../hle_fs.c ../romfs_image.h .
 fs-directory: $(B)/t_fs_directory
 	TMPDIR="$(abspath $(B))" $(B)/t_fs_directory
 run: fs-directory
+# DM_FSLOG on an image mount (a .nup game): the log's file exists and names the image files. Its own binary: fslog_init() latches once per process
+# Built and run on the phone 2026-11-27 (Manager): the NDK clang for aarch64-linux-android33, sources as here plus ../plat/plat_android.c, run from
+# /data/local/tmp - 8 checks 0 failed with this fix, 8 checks 3 failed with fslog_init() put back where it was
+$(B)/t_fs_fslog: t_fs_fslog.c t_fs_stub.c ../hle_fs.c ../romfs_image.h ../save_sync.c ../save_sync.h ../hle_bigstack.c ../hle.h ../dm.h $(GAME_H) | $(B)
+	$(CLANG) -O1 -g -Wall -Wno-unused-function -I.. $(GINC) -o $@ t_fs_fslog.c t_fs_stub.c ../hle_bigstack.c ../save_sync.c
+fs-fslog: $(B)/t_fs_fslog
+	TMPDIR="$(abspath $(B))" $(B)/t_fs_fslog
+run: fs-fslog
 $(B)/t_fs_commit_list: t_fs_commit_list.c t_fs_stub.c ../hle_fs.c ../save_sync.c ../save_sync.h ../hle_bigstack.c ../hle.h ../dm.h $(GAME_H) | $(B)
 	$(CLANG) -O1 -Wall -Wno-unused-function -I.. $(GINC) -o $@ t_fs_commit_list.c t_fs_stub.c ../hle_bigstack.c ../save_sync.c
 $(B)/t_fs_commit_list_tsan: t_fs_commit_list.c t_fs_stub.c ../hle_fs.c ../save_sync.c ../save_sync.h ../hle_bigstack.c ../hle.h ../dm.h $(GAME_H) | $(B)
@@ -615,6 +623,17 @@ run: guestmap
 endif
 $(B)/t_android_guestmap: t_android_guestmap.c ../plat/plat_guestmap.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_guestmap.c
+# A second mapping of a range of this process's memory that shares its pages (../plat/plat_memalias.h; hle_cheats.c alias_setup, hle_svc.c case 0x74).
+# Linux only (memfd, /proc/self/maps): make alias, in `run` on a Linux host. On Android it is the same binary: build it with the NDK clang for
+# aarch64-linux-android33 (no sanitizer), push it to /data/local/tmp and run it there - that leg is what proved a moved module's text still runs
+alias: $(B)/t_android_alias
+	$(B)/t_android_alias
+ifeq ($(shell uname -s),Linux)
+run: alias
+endif
+.PHONY: alias
+$(B)/t_android_alias: t_android_alias.c ../plat/plat_memalias.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_alias.c
 # The game's barriers between compute dispatches: the barrier chosen for each, checked against NVN's ordering over every short sequence (vka_gbar.h; vka_gbar.c)
 $(B)/t_android_gbar: t_android_gbar.c $(VKA)/vka_gbar.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_gbar.c

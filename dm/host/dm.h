@@ -172,6 +172,16 @@ int dm_guest_heap_write(uint64_t addr, const void *src, size_t len);   // hle_sv
 uint64_t dm_guest_unmapped(uintptr_t a, size_t n);   // hle_svc.c: 4 KiB pages of [a, a+n) the guest has not mapped (alias region pages not mapped, heap past its opened size); 0 outside those regions
 uint64_t dm_guest_read_mapped(void *dst, uintptr_t a, size_t n);   // hle_svc.c: [a, a+n) into dst, pages the guest has not mapped as zeros (they are inaccessible: never read); → those pages
 // Cheats (hle_cheats.c): Atmosphère-format cheat code files applied to the running game (docs/development.md "Cheats")
+// A module's page-group handed to a guest that may patch it also has to know which pages the host owns, so this lives with the rewriter's list:
+// 1 if a host page of a module's image (off is an image offset, page-aligned) holds a word patch_nso.py rewrote or a byte of the installed key
+// page; -1 if the module's list could not be read, which the caller treats as unknown; 0 if the page is the game's own. (dm_host_word_page)
+int dm_host_word_page(module_t *m, uint64_t off);
+
+// The module list a pack names for itself (pack.tsv "modules"), and the loader's text seal, shared with hle_svc.c's
+// QueryMemory model so the mapping and the report cannot carry separate copies of the rule (dm/games/README.md).
+#define DM_MODULE_NAMES 8   // dm/peanuts/profile/profile_rt.h DM_PROFILE_MODULES_CAP: the profile format's own slots
+uint64_t dm_seal_end(const module_t *m);   // loader.c: where a module's read-only+execute text ends
+
 void dm_cheats_init(void);            // Called once in host_preload after loading the modules (main.c): reads DM_CHEATS and friends, loads the build's file
 void dm_cheats_present(void);         // Per presented frame (hle_nvn.c presents): applies the enabled cheats once
 // The Cheats submenu's rows (front_mac.m, Mac window only). Readers of the list of cheats; the front end copies the strings out immediately

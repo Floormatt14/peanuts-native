@@ -71,6 +71,15 @@ PLAT_FN int plat_mem_write(uint64_t addr, const void *src, size_t len);
 PLAT_FN int plat_mem_region(uint64_t addr, uint64_t *start, uint64_t *size, int *prot);
 // A second mapping of [addr, addr + len) sharing its pages, read-write (cheat writes to code, the probe write watch); NULL when not possible
 PLAT_FN void *plat_mem_alias(void *addr, size_t len);
+// The same, at an address the caller names (svc MapProcessMemory: the guest picks the destination inside its own block). dst = NULL asks for
+// any address. Refused when the span at dst holds pages in use; a PROT_NONE reservation the game made and never filled is open to it.
+PLAT_FN void *plat_mem_alias_at(void *addr, size_t len, void *dst);
+// 1 when nothing in [addr, addr + n) can be read, written or executed: a hole, or PROT_NONE only (the guest's free window). A caller placing
+// pages at an address the guest named needs this: the host's mapping table knows only the ranges it made itself, not the heap or the thread stacks
+PLAT_FN int plat_mem_span_idle(void *addr, size_t n);
+// Inside an alias, give [alias + off, alias + off + n) pages of its own holding the same bytes, so a write there cannot reach the original
+// (a guest alias of a module's page-group uses this for the pages that hold the host's own words). n is in host pages; 0 = done.
+PLAT_FN int plat_mem_alias_private(void *alias, uint64_t src, uint64_t off, size_t n);
 PLAT_FN void plat_icache_invalidate(void *p, size_t len);
 PLAT_FN size_t plat_page_size(void);
 // The guest address block: size bytes of inaccessible address space, no memory (Apple: anywhere; Android: at 0x4000000000 when free, always below 1 << 39); NULL when it cannot be had
