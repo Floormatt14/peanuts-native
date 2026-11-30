@@ -253,6 +253,14 @@ static void on_crash(int sig, siginfo_t *si, void *uc_) {
         for (int k = 0; k < 6; k++) off("", w[k]);
         fputc('\n', stderr);
     }
+    // The instruction itself. SIGILL and SIGTRAP are about the word at pc and nothing above shows it: eight words around it, the faulting one marked. When
+    // the word at pc is not what the module's own file holds at that offset, the page was written at run time - which is what a code mod does.
+    { uint64_t pc = PLAT_UC_PC(uc) & ~3ull, a = pc - 8; uint32_t w[8];
+      if (a >= 0x100000000ull && !plat_mem_read(a, w, sizeof w)) {
+        fprintf(stderr, "[dm] code at pc:");
+        for (int k = 0; k < 8; k++) fprintf(stderr, " %s%08x", a + 4ull * k == pc ? ">" : "", w[k]);
+        fprintf(stderr, "  (pc=%#llx)\n", (unsigned long long)pc); }
+    }
     dm_backtrace(PLAT_UC_FP(uc));
     // Stack scan: when the frame chain is broken (a return address was overwritten, pc = lr lands on garbage) the backtrace prints nothing; scan 512 words up from sp and list everything that resolves to a module / host symbol (nearest callers first)
     {   uint64_t sp = PLAT_UC_SP(uc);   // The frame just popped (when a return address was overwritten, the bad value and the leftovers of whatever overwrote it sit below sp)
