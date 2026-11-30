@@ -74,8 +74,18 @@ public final class ModdedBuildTest {
                 File pack = new File(root, "stale-pack"); pack.mkdirs();
                 Files.write(new File(pack, "pack.tsv").toPath(), "modules\\tmain sdk\\n".getBytes());
                 ModStore.Mod mod = makeMod(root, "Compass", ModStore.KIND_CODE, "subsdk9");
-                ModBuild.Plan plan = ModBuild.compose(ModdedBuild.normalModules(pack), List.of(mod), true);
+                List<String> profile = ModdedBuild.profileModules("01008F6008C5E000=rtld main sdk", "01008F6008C5E000");
+                List<String> selected = ModdedBuild.selectProfileModules(profile, ModdedBuild.normalModules(pack), profile::contains);
+                ModBuild.Plan plan = ModBuild.compose(selected, List.of(mod), true);
                 System.out.println(String.join("|", ModdedBuild.rewriteArgv(plan)));
+                break;
+            }
+            case "select_profile": {
+                List<String> profile = ModdedBuild.profileModules("01008F6008C5E000=" + args[2], "01008F6008C5E000");
+                List<String> packed = List.of(args[3].split(","));
+                List<String> present = List.of(args[4].split(","));
+                try { System.out.println(String.join(",", ModdedBuild.selectProfileModules(profile, packed, present::contains))); }
+                catch (IllegalArgumentException e) { System.out.println("REFUSED:" + e.getMessage()); }
                 break;
             }
             case "rewrite_argv": {
@@ -153,9 +163,13 @@ public final class ModdedBuildTest {
         out = self.run_cmd('normal_modules_missing')
         self.assertEqual(out, 'NULL')
 
-    def test_stale_row_is_passed_to_both_packer_steps_for_dump_reconciliation(self):
+    def test_stale_row_uses_current_profile_for_both_packer_steps(self):
         out = self.run_cmd('rewrite_stale')
-        self.assertEqual(out, '--modules|main,subsdk9,sdk|--mod-exefs|subsdk9=' + str(self.work / 'Compass' / 'exefs' / 'subsdk9'))
+        self.assertEqual(out, '--modules|rtld,main,subsdk9,sdk|--mod-exefs|subsdk9=' + str(self.work / 'Compass' / 'exefs' / 'subsdk9'))
+
+    def test_profile_selection_uses_this_version_and_refuses_to_drop_pack_names(self):
+        self.assertEqual(self.run_cmd('select_profile', 'main subsdk0 subsdk1 sdk', 'main,subsdk0,sdk', 'main,subsdk0,sdk'), 'main,subsdk0,sdk')
+        self.assertTrue(self.run_cmd('select_profile', 'main sdk', 'main,subsdk0,sdk', 'main,subsdk0,sdk').startswith('REFUSED:'))
 
     def test_rewrite_argv_for_a_replace_only_mod(self):
         out = self.run_cmd('rewrite_argv', 'true', 'Lumi:main')
