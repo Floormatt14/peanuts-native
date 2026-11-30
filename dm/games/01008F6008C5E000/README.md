@@ -58,9 +58,38 @@ stopped there because the refused source was `main`'s hook site computed from
 the wrong module, the pack having no `rtld` while the mod's module table is
 positional
 ([memory](../../../docs/reference/memory.md#a-code-mods-module-table-is-positional-so-the-pack-carries-the-games-rtld)).
-The profile names `rtld` first now; the mod's pack has to be built again on the
-phone for that to reach the game, because the launcher only plays a pack whose
-modules each carry the rewriter key file `pack_android.py` writes.
+The profile names `rtld` first now, and a pack built with it plays: see **Runs on this phone**.
+
+### Runs on this phone
+
+Resolved 2026-11-29. The mod's pack has to be built with the profile's row, since the
+launcher refuses a pack whose modules do not each carry the rewriter key file
+`pack_android.py` writes, and `rtld` must be first of them. A pack built that way
+(`scripts/pack_android.py --mod`, 88.7 MiB, four binaries, `profile.bin` at `nmod=4`)
+plays on an AYN Thor Max on **both** GPU drivers: Turnip (driver ID 18) to frame 2017
+and the system Adreno 740 (driver ID 8, Vulkan 1.3.128) to frame 3385, each with all
+**10** `MapProcessMemory` alias mappings taken, **0** `CRASH` and **0** `assert` lines
+under the save copy at `saves-test/compass-1129-2148` with `DM_KEYS=f1:A~0.1*3000/12`
+pressing A through the starter.
+
+Two things stood between that pack and a frame, both in the launcher rather than the
+host. A pack built with the *normal* row SIGILL'd at `main+0x1781000`, the hook window
+zeroed from `pc` onward: its `subsdk9` code was in the process but not its `romfs`, so
+the mod built its hook from data that was not there
+([packing](../../../docs/reference/packing.md#a-pack-built-with-a-code-mod-runs-its-code-without-its-files-android))
+- `dm/games/README.md`'s `module` rows now compose the variant's row, and
+`ModStore.loadsModule` reads the pairing back off the pack. And `romfs/` follows its
+`exefs/`: this mod ships **139 MiB** across **21** roots (`appli`, `arc`, `audio`,
+`avalon`, `chara`, `demo`, `effect`, `font`, `landmark`, `MapLayer`, `Model`, `Movie`,
+`Object`, `OpenWorldMap`, `PokamonPlusDex`, `PromptWindows`, `sd`, `Text`, `ui`,
+`vmi`, `zone`) which the game reads through its own `rom:` mount, so the variant must
+be started with the overlay line, and a start that loads its code without it is the bug
+above rather than a mode.
+
+Still open on this game: a pack built **entirely by the app** is unproven, because the
+Android build carries the pack engine as a fake (`-PnxPackEngine=fake`) and the real one
+needs the native stage built on the Mac; and a mod that only patches stock modules still
+carries no name for the pack to record.
 
 ## What it needs
 
@@ -147,6 +176,10 @@ No `patches.py`.
 
 Nothing new: the findings are Scarlet's ([Found on this game](../0100A3D008C5C000/README.md#found-on-this-game)), except:
 
+- A code mod's pack can run its code without its files: `SIGILL` at `main+0x1781000`
+  with the page zeroed from `pc` onward, and no `DM_ROMFS_OVERLAY` line in the log
+  ([packing](../../../docs/reference/packing.md#a-pack-built-with-a-code-mod-runs-its-code-without-its-files-android))
+  — found and fixed on this game, measured in **Runs on this phone**.
 - A code mod's module table is positional, so the pack carries the game's
   `rtld` ([memory](../../../docs/reference/memory.md#a-code-mods-module-table-is-positional-so-the-pack-carries-the-games-rtld)).
 
