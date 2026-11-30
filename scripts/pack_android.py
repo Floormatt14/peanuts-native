@@ -399,20 +399,42 @@ def absent_optional(g, pkg, ver=None):   # PEANUTS: ver, the dump's version (may
 
 # PEANUTS begin: code mods (DESIGN-MODS.md "ExeFS binary patch (IPS/IPS32)"/"Code injection"), the modded variant build dev.peanuts.build.ModdedBuild
 # drives through --modules/--mod-exefs/--mod-patches below. A normal (unmodded) pack passes none of these three flags, so this block never runs for it.
-def merge_mod_modules(mods, srcs, modules_override, mod_exefs):
-    """mods/srcs (dump_modules()'s own list and the exefs-path dict) with a modded build's overrides folded in: modules_override (None, or the
-    variant's full module list, the profile's with any module a mod adds in the console's order - dev.peanuts.build.ModBuild.Plan.modules) replaces mods when given;
-    mod_exefs ({module name: source path}, --mod-exefs NAME=PATH) replaces or adds that module's source file. Returns (mods, srcs); never mutates
-    its arguments. An added module not in mod_exefs is left for the caller's usual "missing" check to catch (a plan that adds a module always
-    supplies its source, dev.peanuts.build.ModBuild.compose only adds a name when some mod's exefs/ has that file)."""
-    out_mods = list(modules_override) if modules_override is not None else list(mods)
-    out_srcs = dict(srcs)
+def merge_mod_modules(mods, srcs, modules_override, mod_exefs, modded=False):
+    """Compose a variant from this dump's profile-derived modules, the launcher's plan and mod sources.
+
+    The plan may come from an older normal pack. Never let it remove a module of this dump or reorder the profile's modules: positional code hooks depend
+    on the order. Preserve additional planned names (a missing source is refused by the caller) and insert them in console order. The eight-name limit is
+    DM_MODULE_NAMES in dm/host/dm.h and DM_PROFILE_MODULES_CAP in profile_rt.h, not the profile's own module count.
+    """
+    out_mods, out_srcs = list(mods), dict(srcs)
     sys.path.insert(0, str(REPO / 'dm/tools'))
     import xmod
+    if len(set(mods)) != len(mods): raise Error('the dump profile has duplicate module names')
+    if modules_override is not None:
+        if len(set(modules_override)) != len(modules_override) or any(not m or m not in xmod.CONSOLE_ORDER for m in modules_override):
+            raise Error('--modules has duplicate or invalid module names')
+        planned_stock = [m for m in modules_override if m in mods]
+        if planned_stock != mods:
+            print(f'[RED] mod: planned stock modules {" ".join(planned_stock)} disagree with this dump and profile ({" ".join(mods)}); using the dump list', flush=True)
+        for name in modules_override:
+            out_mods = xmod.insert(out_mods, name)
     for name, path in mod_exefs.items():
-        out_mods = xmod.insert(out_mods, name)   # where the console loads it (an added subsdk1 before sdk), not after the profile's last module
+        if name not in xmod.CONSOLE_ORDER: raise Error(f'--mod-exefs: invalid module name {name!r}')
+        out_mods = xmod.insert(out_mods, name)
         out_srcs[name] = Path(path)
+    if (modules_override is not None or mod_exefs or modded) and len(out_mods) > 8:
+        raise Error(f'{len(out_mods)} modules exceed the pack and runtime profile limit of 8: {" ".join(out_mods)}')
     return out_mods, out_srcs
+
+
+def restore_stock_patch_sets(stock_mods, modules_override, patches):
+    """Offer the launcher's patch sets to stock modules its stale plan omitted; leave explicit per-module lists untouched."""
+    result = {m: list(dirs) for m, dirs in patches.items()}
+    if modules_override is not None:
+        sets = list(dict.fromkeys(d for dirs in patches.values() for d in dirs))
+        for name in stock_mods:
+            if name not in modules_override and name not in result and sets: result[name] = list(sets)
+    return result
 
 
 def apply_mod_patches(name, src, patch_dirs, out, changed=None):
@@ -1255,7 +1277,11 @@ def main():
             if not d: raise Error(f'--mod-patches {kv!r}: expected NAME=DIR')
             mod_patches_by_name.setdefault(name, []).append(d)
         modules_override = a.modules.split(',') if a.modules else None
-        mods, srcs = merge_mod_modules(mods, srcs, modules_override, mod_exefs)
+        stock_mods = mods
+        mods, srcs = merge_mod_modules(mods, srcs, modules_override, mod_exefs, bool(mod_patches_by_name))
+        # The launcher offers every patch set to every planned module. If its stale row omitted a stock module, offer those same sets to the restored
+        # module too; otherwise an IPS for it would be silently skipped. Preserve first-wins order while removing the repeated per-module entries.
+        mod_patches_by_name = restore_stock_patch_sets(stock_mods, modules_override, mod_patches_by_name)
         # said here in a sentence: the reads below (the patches, the layout) come before the usual check for missing modules, and ended in a traceback
         if lost := [m for m in mods if m not in srcs]: raise Error(f'--modules names {", ".join(lost)}, which neither the game nor a mod has')
         if gone := [f'{m} ({p})' for m, p in mod_exefs.items() if not srcs[m].is_file()]:
