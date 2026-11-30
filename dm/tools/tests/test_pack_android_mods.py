@@ -63,8 +63,45 @@ class MergeModModules(unittest.TestCase):
 
     def test_modules_override_with_an_added_name_and_its_source(self):
         mods, srcs = pa.merge_mod_modules(self.mods, self.srcs, ['main', 'subsdk0', 'sdk', 'subsdk9'], {'subsdk9': '/mods/Lumi/exefs/subsdk9'})
-        self.assertEqual(mods, ['main', 'subsdk0', 'sdk', 'subsdk9'])   # the override's own order is kept
+        self.assertEqual(mods, ['main', 'subsdk0', 'subsdk9', 'sdk'])   # the stock profile order wins
         self.assertEqual(srcs['subsdk9'], Path('/mods/Lumi/exefs/subsdk9'))
+
+    def test_stale_launcher_row_does_not_drop_a_stock_module(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        stock = ['rtld', 'main', 'sdk']
+        srcs = {m: Path('/dump/exefs') / m for m in stock}
+        log = StringIO()
+        with redirect_stdout(log):
+            mods, merged = pa.merge_mod_modules(stock, srcs, ['main', 'subsdk9', 'sdk'], {'subsdk9': '/mods/exefs/subsdk9'})
+        self.assertEqual(mods, ['rtld', 'main', 'subsdk9', 'sdk'])
+        self.assertEqual(merged['rtld'], srcs['rtld'])
+        self.assertIn('[RED] ', log.getvalue())
+
+    def test_patch_sets_reach_stock_module_missing_from_stale_plan(self):
+        patches = {'main': ['first', 'second'], 'subsdk9': ['first', 'second'], 'sdk': ['first', 'second']}
+        restored = pa.restore_stock_patch_sets(['rtld', 'main', 'sdk'], ['main', 'subsdk9', 'sdk'], patches)
+        self.assertEqual(restored['rtld'], ['first', 'second'])
+        self.assertNotIn('rtld', patches)
+        self.assertEqual(pa.restore_stock_patch_sets(['rtld'], ['main'], {'rtld': ['custom']})['rtld'], ['custom'])
+        self.assertEqual(pa.restore_stock_patch_sets(['rtld'], None, patches), patches)
+
+    def test_order_disagreement_and_over_capacity_never_silently_drop(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        log = StringIO()
+        with redirect_stdout(log):
+            mods, _ = pa.merge_mod_modules(self.mods, self.srcs, ['sdk', 'main', 'subsdk0'], {})
+        self.assertEqual(mods, self.mods)
+        self.assertIn('[RED] ', log.getvalue())
+        with self.assertRaises(pa.Error):
+            pa.merge_mod_modules(self.mods, self.srcs, ['main', 'subsdk0', 'subsdk1', 'subsdk2', 'subsdk3', 'subsdk4', 'subsdk5', 'subsdk6', 'sdk'], {})
+        with self.assertRaises(pa.Error):
+            pa.merge_mod_modules(self.mods, self.srcs, ['main', 'main'], {})
+        with self.assertRaises(pa.Error):
+            pa.merge_mod_modules(['main', 'main'], self.srcs, None, {})
+        with self.assertRaises(pa.Error):
+            pa.merge_mod_modules(['main'] + [f'subsdk{i}' for i in range(8)], {}, None, {}, modded=True)
 
     def test_mod_exefs_alone_appends_a_name_not_in_the_override(self):
         # a caller that forgets --modules for an added module still gets it in the list (mod_exefs is the source of truth for "does this module exist")

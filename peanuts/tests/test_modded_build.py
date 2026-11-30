@@ -70,6 +70,14 @@ public final class ModdedBuildTest {
                 System.out.println(got == null ? "NULL" : String.join(",", got));
                 break;
             }
+            case "rewrite_stale": {
+                File pack = new File(root, "stale-pack"); pack.mkdirs();
+                Files.write(new File(pack, "pack.tsv").toPath(), "modules\\tmain sdk\\n".getBytes());
+                ModStore.Mod mod = makeMod(root, "Compass", ModStore.KIND_CODE, "subsdk9");
+                ModBuild.Plan plan = ModBuild.compose(ModdedBuild.normalModules(pack), List.of(mod), true);
+                System.out.println(String.join("|", ModdedBuild.rewriteArgv(plan)));
+                break;
+            }
             case "rewrite_argv": {
                 // rewrite_argv <root> <generic:true|false> <mod1Name:files...> ...
                 List<String> profile = List.of("main", "subsdk0", "sdk");
@@ -144,6 +152,10 @@ public final class ModdedBuildTest {
     def test_normal_modules_is_null_without_a_pack_tsv(self):
         out = self.run_cmd('normal_modules_missing')
         self.assertEqual(out, 'NULL')
+
+    def test_stale_row_is_passed_to_both_packer_steps_for_dump_reconciliation(self):
+        out = self.run_cmd('rewrite_stale')
+        self.assertEqual(out, '--modules|main,subsdk9,sdk|--mod-exefs|subsdk9=' + str(self.work / 'Compass' / 'exefs' / 'subsdk9'))
 
     def test_rewrite_argv_for_a_replace_only_mod(self):
         out = self.run_cmd('rewrite_argv', 'true', 'Lumi:main')
