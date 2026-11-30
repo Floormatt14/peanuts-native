@@ -120,9 +120,9 @@ public final class ModBuildTest {
     def test_an_exefs_folder_with_ips_files_is_a_patch_set(self):
         # the emulators' layout: exefs/<build id>.ips beside the module the mod adds (Luminescent Platinum); exefs_patches/<set>/ comes first
         out = self.run_cmd('patch_sets', 'Lumi:subsdk1,94CEAE325C205C4B9D6F7235552F28FD.ips')
-        self.assertEqual(out, 'Lumi/exefs')
+        self.assertEqual(Path(out), Path('Lumi') / 'exefs')
         out = self.run_cmd('patch_sets', 'Plain:subsdk1,main.npdm', 'Other:a.IPS32')
-        self.assertEqual(out, 'Other/exefs')
+        self.assertEqual(Path(out), Path('Other') / 'exefs')
         out = self.run_cmd('patch_sets', 'Plain2:subsdk1')
         self.assertEqual(out, '')
 
