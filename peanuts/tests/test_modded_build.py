@@ -63,6 +63,19 @@ public final class ModdedBuildTest {
                 System.out.println(got == null ? "NULL" : String.join(",", got));
                 break;
             }
+            case "contributing": {
+                // which mods' files a start takes: variant = the pack folder is recognised as the build; the rest is the pack's own modules row ("-" = unreadable)
+                boolean variant = Boolean.parseBoolean(args[2]);
+                List<String> packModules = args[3].equals("-") ? null : java.util.Arrays.asList(args[3].split(","));
+                List<ModStore.Mod> mods = new ArrayList<>();
+                mods.add(makeMod(root, "Compass", "code", "subsdk9"));
+                mods.add(makeMod(root, "Other", "code", "subsdk10"));
+                mods.add(makeMod(root, "FilesMod", "files"));
+                List<String> got = new ArrayList<>();
+                for (ModStore.Mod m : ModStore.contributing(mods, variant, packModules)) got.add(m.name);
+                System.out.println(got.isEmpty() ? "NONE" : String.join(",", got));
+                break;
+            }
             case "normal_modules_missing": {
                 File pack = new File(root, "pack_missing");
                 pack.mkdirs();
@@ -226,6 +239,19 @@ public final class ModdedBuildTest {
         # Luminescent Platinum's subsdk1: its branches into main are in its code, nothing is written at run time
         out = self.run_cmd('exlaunch_added', 'Lumi', 'false', 'false', 'subsdk1=static hooks only')
         self.assertEqual(out, 'NONE')
+
+    def test_a_code_mods_files_follow_its_code_when_the_pack_row_names_it(self):
+        # a variant made on a computer or moved by hand: not named as one, no .variant mark, so playsVariant says false - but its own row names the mod's
+        # module, so that mod's code is in the process and its romfs belongs to the run (the start that wrote zeros over its hook window and died at main+0x1781000)
+        self.assertEqual(self.run_cmd('contributing', 'false', 'rtld,main,subsdk9,sdk'), 'Compass,FilesMod')
+
+    def test_a_code_mods_files_still_never_run_ahead_of_their_code(self):
+        # the mirror half must not move: a row without the module, or unreadable, gives that mod nothing; a files-only mod applies either way, and with the
+        # variant recognised both code mods come back as before this rule existed
+        self.assertEqual(self.run_cmd('contributing', 'false', 'rtld,main,sdk'), 'FilesMod')
+        self.assertEqual(self.run_cmd('contributing', 'false', '-'), 'FilesMod')
+        self.assertEqual(self.run_cmd('contributing', 'true', '-'), 'Compass,Other,FilesMod')
+        self.assertEqual(self.run_cmd('contributing', 'false', 'rtld,main,subsdk10,sdk'), 'Other,FilesMod')
 
 
 if __name__ == '__main__':
