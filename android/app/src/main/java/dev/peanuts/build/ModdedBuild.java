@@ -54,6 +54,28 @@ public final class ModdedBuild {
         return null;
     }
 
+    /** Current APK profiles, built from game.tsv by Gradle, including in fake-engine builds. */
+    public static List<String> profileModules(String table, String titleId) throws IOException {
+        for (String row : table.split(";")) {
+            String[] c = row.split("=", 2);
+            if (c.length != 2 || !c[0].equals(titleId)) continue;
+            List<String> result = new ArrayList<>();
+            for (String m : c[1].trim().split("\\s+")) if (!m.isEmpty()) result.add(m);
+            if (!result.isEmpty()) return result;
+        }
+        throw new IOException("The app's module list for this game is missing or damaged: " + titleId);
+    }
+
+    /** Select only profile modules present in this dump's ExeFS, preserving profile order; never silently drop pack names. */
+    public static List<String> selectProfileModules(List<String> profile, List<String> packed, java.util.function.Predicate<String> inDump) {
+        if (profile == null || packed == null || profile.isEmpty() || packed.isEmpty()) return null;
+        List<String> selected = new ArrayList<>();
+        for (String m : profile) if (inDump.test(m)) selected.add(m);
+        for (String m : packed) if (!selected.contains(m)) throw new IllegalArgumentException("The game's pack names " + m + " but the current profile or dump does not. Build the game again.");
+        if (!selected.contains("main") || selected.size() > ModBuild.MODULES_CAP) throw new IllegalArgumentException("The game's module list is incomplete or exceeds the app's limit of " + ModBuild.MODULES_CAP + ".");
+        return selected;
+    }
+
     /**
      * The "build" rows of a pack's {@code pack.tsv} ({@code build}, a tab, {@code <module>=<build id>}; one per module): module → build ID, in the pack's
      * order, for {@code dev.peanuts.mods.ModImporter}'s check that a mod's IPS patches are for this game's build. Empty when the pack has none or cannot be read.
