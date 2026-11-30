@@ -1,6 +1,9 @@
 // Exercise the production dispatcher with real backing, including protection
 // failures and concurrent operations. No alternate allocator implementation.
 #include "../dm.h"
+#ifndef MINCORE_INCORE   // BSD's name for it, absent from Bionic's sys/mman.h; same meaning, "page is resident"
+#define MINCORE_INCORE 1
+#endif
 #include <assert.h>
 #include <errno.h>
 #include <signal.h>
@@ -369,7 +372,7 @@ static void lazy_commit(void) {
     size_t n = DM_GAME_APP_POOL - DM_GAME_MEM_USED, pg = memory_getpagesize();
     char *resident = malloc(n / pg); assert(resident);
     assert(!pages(1, alias, n));
-    assert(!mincore((void *)alias, n, resident));
+    assert(!mincore((void *)alias, n, (unsigned char *)resident));
     size_t count = 0;
     for (size_t i = 0; i < n / pg; ++i) count += !!(resident[i] & MINCORE_INCORE);
     assert(count < 32); // metadata scans must not fault the anonymous backing in
