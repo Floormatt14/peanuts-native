@@ -188,12 +188,40 @@ public final class ModStore {
      * The mods a start of the game takes its files and cheats from. variant: the start plays the build made for the code mods that are on
      * ({@link #playsVariant}). A code mod's files belong to its code: Luminescent Platinum's romfs on the game's own code (its variant not built yet, not ready,
      * refused, or still being built) ran a mix that neither is, with the mod's memory needs and without its memory numbers, and crashed at the starter. So a
-     * mod of kind code gives a start nothing at all unless the start plays that variant; mods of files and cheats alone apply to every start. In list order
+     * mod of kind code gives a start nothing at all unless the start plays that variant; mods of files and cheats alone apply to every start. In list order.
+     * The pack's own module list can settle the same question without the folder name or the mark, when the caller gives it ({@link #contributing(List, boolean, List)}):
+     * the rule is that a code mod's files follow its code, and that row is the code
      */
-    public static List<Mod> contributing(List<Mod> mods, boolean variant) {
+    public static List<Mod> contributing(List<Mod> mods, boolean variant) { return contributing(mods, variant, null); }
+
+    /**
+     * As above, with packModules: the "modules" row of the pack this start loads (dev.peanuts.build.ModdedBuild.normalModules). A code mod whose modules that
+     * row names has its code in the process whatever folder the pack sits in, so its files belong to the run too: a variant built on a computer, moved by hand
+     * or staged outside the app's own build folder has no ".variant" mark and no recognised name, and the name rule alone then withheld its romfs from a run
+     * that had loaded its code - which is how a code mod comes to write an empty hook and the game to die at a guest address that says nothing about the cause.
+     * Without the row (null, or a pack this reader cannot parse) only the recognised variant contributes, exactly as before: a code mod's files on the game's
+     * own code is the mix the comment above refuses, and this rule does not undo it - it only reads the fact from the pack instead of from the pack's name.
+     */
+    public static List<Mod> contributing(List<Mod> mods, boolean variant, List<String> packModules) {
         List<Mod> out = new ArrayList<>();
-        for (Mod m : mods) if (m.enabled && (variant || !m.hasCode())) out.add(m);
+        for (Mod m : mods) if (m.enabled && (variant || !m.hasCode() || loadsModule(packModules, m))) out.add(m);
         return out;
+    }
+
+    /** True when the pack's own module list carries every module this code mod ships (its exefs/ files but for main.npdm, plus its exefs_patches/ names): the
+     *  mod's code runs, so its files are its code's files. False for a mod that ships none, for an empty or unreadable list, and for a partial one - half a
+     *  mod's code in the process is the mix above refuses. The names come from the mod's own folder, so neither a renamed pack nor a moved build changes the
+     *  answer; dev.peanuts.build.ModBuild.Plan.modules is the same set at build time */
+    public static boolean loadsModule(List<String> packModules, Mod m) {
+        if (packModules == null || packModules.isEmpty() || m == null || !m.hasCode()) return false;
+        List<String> want = new ArrayList<>();
+        File[] ex = m.exefs().listFiles();
+        if (ex != null) for (File f : ex) if (f.isFile() && !"main.npdm".equals(f.getName())) want.add(f.getName());
+        File[] pa = m.exefsPatches().listFiles();
+        if (pa != null) for (File f : pa) if (f.isDirectory()) want.add(f.getName());
+        if (want.isEmpty()) return false;
+        for (String n : want) if (!packModules.contains(n)) return false;
+        return true;
     }
 
     /** The enabled mods' romfs directories, in priority order (first wins — {@code DM_ROMFS_OVERLAY}'s own order), for every enabled mod that actually

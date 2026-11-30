@@ -13,8 +13,10 @@ import java.util.List;
  * launch, to turn the enabled mods into the two env lines the host already understands — no new host mechanism, both already exist and are tested
  * (dm/host/tests/t_fs.c "base + overlay" for the overlay; dm/host/hle_cheats.c's own build-ID scan for cheats):
  * <ul>
- * <li>{@code DM_ROMFS_OVERLAY=<dir1>:<dir2>:...} — hle_fs.c:222-223 reads it once per {@code rom} mount; {@code rom_overlay_path} (hle_fs.c:375-388)
- *     checks the roots in that order and the <b>first one that has the file wins</b>; {@code dir_snapshot} (hle_fs.c:1289-1326) unions every root's
+ * <li>{@code DM_ROMFS_OVERLAY=<dir1>:<dir2>:...} — read once per {@code rom} mount, at the mount itself (hle_fs.c's mount_ex and h_fs_MountRom, and only for a
+ *     mount named {@code rom}, so a run-time env control line is too late); {@code rom_overlay_path} checks the roots in that order and the <b>first one that has
+ *     the file wins</b>, and it says nothing when a root is missing - the log's {@code (overlay first)} proves the string was set, not that the files are there;
+ *     {@code dir_snapshot} unions every root's
  *     directory listing so files the mods don't touch still show from the base RomFS. No copying: the directories are read live, so this is cheap
  *     even for a multi-GB romfs mod.</li>
  * <li>{@code DM_CHEATS=<folder>} — hle_cheats.c scans one flat folder (plus its {@code atmosphere/contents/<tid>/cheats} tree) for
@@ -57,12 +59,14 @@ public final class ModRuntime {
 
     /**
      * The mods this start takes files and cheats from (ModStore.contributing): packDir is the pack being started, and a code mod counts only when that is
-     * the build made for the code mods that are on (ModStore.playsVariant). With the game's own pack (their build missing, not ready, refused by the
-     * launcher, still running), or without a pack to tell by (null), a code mod gives nothing: its files on the game's own code crashed the game
+     * the build made for the code mods that are on (ModStore.playsVariant), or the pack's own modules row names every module it ships (ModStore.loadsModule -
+     * the fact read from the pack instead of from its folder name). With the game's own pack (their build missing, not ready, refused by the launcher, still
+     * running) or without a pack to tell by (null), a code mod gives nothing: its files on the game's own code crashed the game
      */
     static List<ModStore.Mod> forStart(File gameHome, String titleId, File packDir) {
         List<ModStore.Mod> mods = mods(gameHome, titleId);
-        return ModStore.contributing(mods, ModStore.playsVariant(titleId, ModStore.enabledCodeMods(mods), packDir));
+        return ModStore.contributing(mods, ModStore.playsVariant(titleId, ModStore.enabledCodeMods(mods), packDir),
+                packDir == null ? null : dev.peanuts.build.ModdedBuild.normalModules(packDir));
     }
 
     /** As above for a start of packDir (GameActivity.start's pack folder): see {@link #forStart} */
