@@ -529,8 +529,16 @@ public final class ModsSection {
 
     private Variant variant(List<ModStore.Mod> mods) {
         Variant v = new Variant();
-        List<String> profileModules = ModdedBuild.normalModules(pack);
-        if (profileModules == null) { v.stopTitle = "Cannot build with mods"; v.stopText = "The game's build cannot be read: " + new File(pack, "pack.tsv") + " is missing or has no modules row. Leave this page and open it again; if it still says so, build the game again (its mods are then built by themselves)."; return v; }
+        List<String> profileModules;
+        try {
+            List<String> packed = ModdedBuild.normalModules(pack);
+            List<String> profile = ModdedBuild.profileModules(dev.nxnative.android.BuildConfig.NX_MODULE_PROFILES, titleId);
+            List<String> present = dev.nxnative.android.DumpLayout.profileModules(game, pack, profile);
+            profileModules = ModdedBuild.selectProfileModules(profile, packed, present::contains);
+            if (profileModules == null) throw new IOException("The game's pack has no modules row.");
+        } catch (IOException | IllegalArgumentException e) {
+            v.stopTitle = "Cannot build with mods"; v.stopText = "The game's module list cannot be read. Build the game again, then try again.\n" + e.getMessage(); return v;
+        }
         List<ModStore.Mod> codeMods = ModStore.enabledCodeMods(mods);
         v.plan = ModBuild.compose(profileModules, codeMods, dev.nxnative.android.BuildConfig.NX_GENERIC_HOST);
         if (v.plan.refusal != null) { v.stopTitle = "Cannot build with these mods"; v.stopText = v.plan.refusal; return v; }

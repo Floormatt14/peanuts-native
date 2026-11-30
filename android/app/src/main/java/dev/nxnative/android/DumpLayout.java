@@ -14,7 +14,7 @@ import java.util.Map;
  * "merged" dump), or both. A version is one that has an exefs/main of its own (the base is version 0); its ExeFS and its RomFS are its own when it has them, else
  * the base's (an update overrides the base, part by part). No Android classes: GameListJvmTest runs it on the Mac.
  */
-final class DumpLayout {
+public final class DumpLayout {
     private DumpLayout() {}
 
     /** The versions a dump holds (each with its own exefs/main), lowest first; the base is version 0. A one-version folder (exefs/ at its top) has none: it needs a pack made elsewhere */
@@ -254,6 +254,27 @@ final class DumpLayout {
     static boolean preparable(File dump) {
         for (long v : versions(dump)) if (exists(dump, v, "exefs/main.npdm") && hasRomfs(dump, v)) return true;
         return false;
+    }
+
+    /** Exact ExeFS module set for the pack's version. The whole update ExeFS wins, not individual files from the base (pack_dump.version_part). */
+    public static java.util.List<String> profileModules(File dump, File pack, java.util.List<String> profile) throws IOException {
+        long version;
+        try { version = Long.parseLong(Pack.read(pack).version); }
+        catch (NumberFormatException e) { throw new IOException("The pack's game version is invalid", e); }
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (Nup.isNup(dump)) {
+            String sel = selector(dump, version, false);
+            Nup n = Nup.open(Nup.holder(dump, sel));
+            Nup.Pkg p = n.find(sel);
+            if (p == null) throw new IOException("The pack's game version is missing from the dump");
+            for (String m : profile) if (isFile(n, p, "exefs/" + m)) out.add(m);
+        } else {
+            File own = dir(dump, version), base = dir(dump, 0);
+            File exe = new File(own, "exefs");
+            if (!new File(exe, "main").isFile()) exe = new File(base, "exefs");
+            for (String m : profile) if (new File(exe, m).isFile()) out.add(m);
+        }
+        return out;
     }
 
     /** Whether a file of a version (its own, else the base's) exists */
