@@ -65,7 +65,8 @@ The profile names `rtld` first now, and a pack built with it plays: see **Runs o
 Resolved 2026-11-29. The mod's pack has to be built with the profile's row, since the
 launcher refuses a pack whose modules do not each carry the rewriter key file
 `pack_android.py` writes, and `rtld` must be first of them. A pack built that way
-(`scripts/pack_android.py --mod`, 88.7 MiB, four binaries, `profile.bin` at `nmod=4`)
+(`scripts/pack_android.py --modules rtld,main,subsdk9,sdk --mod-exefs subsdk9=<mod>/exefs/subsdk9`,
+88.7 MiB, four module binaries each with its key file)
 plays on an AYN Thor Max on **both** GPU drivers: Turnip (driver ID 18) to frame 2017
 and the system Adreno 740 (driver ID 8, Vulkan 1.3.128) to frame 3385, each with all
 **10** `MapProcessMemory` alias mappings taken, **0** `CRASH` and **0** `assert` lines
