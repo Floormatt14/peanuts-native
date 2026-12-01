@@ -73,6 +73,9 @@ and the system Adreno 740 (driver ID 8, Vulkan 1.3.128) to frame 3385, each with
 under the save copy at `saves-test/compass-1129-2148` with `DM_KEYS=f1:A~0.1*3000/12`
 pressing A through the starter.
 
+The commands for this path, and what a start's log has to show, are in
+[TESTING.md](../../../android/TESTING.md#a-code-mod-on-the-phone); the figures above are this game's.
+
 Two things stood between that pack and a frame, both in the launcher rather than the
 host. A pack built with the *normal* row SIGILL'd at `main+0x1781000`, the hook window
 zeroed from `pc` onward: its `subsdk9` code was in the process but not its `romfs`, so
