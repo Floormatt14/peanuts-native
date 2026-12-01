@@ -173,6 +173,57 @@ The `chmod` is needed: a file `adb shell` writes there belongs to the shell user
 
 **A test crash** (test app only): `DM_TEST_CRASH=java` throws an exception on the game's main thread 10 s after the start, `DM_TEST_CRASH=native` faults on a thread of its own; the game's screen goes and the launcher shows "The game stopped unexpectedly" with the cause and Share log ([README, When the game stops unexpectedly](README.md#the-launcher)). The log has `[RED] crash:` lines (java) or `CRASH sig=11` (native); `adb shell run-as dev.nxnative.android cat files/last-exit.txt` shows the record. Remove the line afterwards.
 
+## A code mod on the phone
+
+A **code mod** ships one or more modules of its own (an `exefs/subsdk9`, say) that rewrites the game's code while it
+runs, plus the `romfs/` files that code reads at start. It is not a cheat and not a replacement texture: the game is
+started from a *different pack*, one built with those modules in it. A **files-only mod** needs no rebuild and no
+pack; it rides on the normal build. The import accepts an Atmosphère tree (`atmosphere/contents/<TITLEID>/…`), a
+Yuzu/Eden "load" folder or a bare `romfs`/`exefs` pair (`ModImporter`), and the kind comes from `mod.json`.
+
+Build the variant's pack with the mod's modules. `pack_android.py` has no single `--mod` switch: the three flags are
+keyed by **module name**, and they are exactly what the app passes when it builds a modded pack itself
+(`ModBuild.java`, `ModdedBuild.extraArgs`):
+
+```sh
+DM_GAME=<title ID> scripts/pack_android.py <dump folder> --out <work>/android-pack \
+    --modules rtld,main,<the game's modules>,<the mod's module> \
+    --mod-exefs <mod's module>=<mod>/exefs/<mod's module> \
+    --mod-patches <patched stock module>=<mod>/exefs_patches/<patched stock module>
+```
+
+Before the pack goes anywhere: its `pack.tsv` `modules` row must name the profile's modules with `rtld` first, every
+module binary must sit beside its rewriter key file, and nothing may be silently dropped. The launcher refuses such a
+pack at start, but a pack that is merely *stale* (built before the profile gained a module) is the one that wastes an
+evening, so re-check the row after any profile change.
+
+Then start it against that folder and read the log:
+
+```sh
+adb shell am start -n dev.nxnative.android.st2/.MainActivity --es game <nup> --es pack <pack folder> \
+    --ez run true --ez no_pause true      # --es pack needs the test app; env: DM_SAVE on a copy, DM_KEYS to clear the starter
+```
+
+| the log shows | it means |
+|---|---|
+| `MapProcessMemory … <- main+<off> +<size> (alias, N host pages sealed, …)` | the mod's mapping shared the game's pages, which is what lets its write land; a `copy` there is the old behaviour |
+| one `env DM_ROMFS_OVERLAY=` line the launcher composed | the mod's files joined the run — see the caveat below |
+| `CRASH sig=4` inside `main`, with `code at pc` printing good words before `pc` and zeros from it | the mod's code ran without its files ([packing](../docs/reference/packing.md#a-pack-built-with-a-code-mod-runs-its-code-without-its-files-android)) |
+| a refused `MapProcessMemory` whose source is the mod's own text | the pack has no `rtld`, so the mod's positional module table counts one module off |
+
+The caveat is worth stating plainly, because it fooled a whole evening: **no log line proves the overlay's roots
+resolved.** These runs print no `fs mount rom:` line at all, and a missing root is skipped silently, so an overlay
+pointing at an unmounted card looks exactly like no overlay. The check is behavioural — the same pack folder, the
+same APK and the same driver crashing before a change and playing after it — or comparing the log's `; pack <dir>`
+line against the mod's own folder. Play every configuration twice: `DM_VK_DRIVER=system` and a Turnip driver
+([README](README.md#custom-gpu-drivers)), and force-stop the app afterwards.
+
+What this does not cover: a mod that only patches stock modules leaves no name in the pack's `modules` row for the
+launcher to recognise, and a pack whose mod has since been deleted still starts. Both are open in
+[packing](../docs/reference/packing.md#a-pack-built-with-a-code-mod-runs-its-code-without-its-files-android).
+A worked example with its measurements — Compass v2.1.1.1 on
+[Pokémon Violet](../dm/games/01008F6008C5E000/README.md#runs-on-this-phone).
+
 ## Frame capture and replay on the phone
 
 A graphics test that boots the game and plays into the first level takes 1–3 minutes. Instead: capture one level frame once, then replay it on the phone without the game, as often as needed, in about half a minute a run (a tenth of a second of it the frame itself). The replay runs the current build's NVN → Vulkan replay (`dm/gfx/vk_android`) on the frame's recorded commands, pool memory and textures, and reports the CPU recording time, the GPU time and the picture.
