@@ -103,6 +103,14 @@ and all ten aliases taken, on the save that had two days of scripted A presses o
 clean, the crash was not reproduced, and it is left **unresolved and not pursued** by the user's choice rather than
 explained — so the paragraph above attributes that signature to a missing overlay only for runs that truly lack one.
 
+The phone kept one stronger leg of the same build: the 2026-11-30 07:20 run of the pack folder named
+`s1-current-profile-20261129223105/pack`, which the launcher does not recognise as a mod's, composed **one**
+`DM_ROMFS_OVERLAY` line, took all **10** aliases and reached frame 3493 with no crash on the system driver —
+the best device evidence that a code mod's files follow its code. Its log, the 2026-11-29 23:11/23:12 pair and
+both 2026-12-01 runs all report `DM_BUILD_COMMIT=cb30de45`: that APK was built with the pack's-modules rule in
+its tree before the rule was committed, so those runs cover it, and the branch's commits after it are
+documentation and tooling only.
+
 ## What it needs
 
 The same keys as Scarlet's profile, for the same reasons
