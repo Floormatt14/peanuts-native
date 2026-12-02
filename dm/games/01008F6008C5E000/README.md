@@ -95,6 +95,14 @@ Android build carries the pack engine as a fake (`-PnxPackEngine=fake`) and the 
 needs the native stage built on the Mac; and a mod that only patches stock modules still
 carries no name for the pack to record.
 
+Confirmed again by hand on 2026-12-01 with the diagnostic env lines removed: the player's own save copy
+(`saves-real/01008F6008C5E000`, copied from the release app's save, backed up to `save-backups/real-2026-12-01`)
+and Turnip 27.0.0-R2 picked in Game settings boot and play, with no scripted input. Cutscenes run better on Turnip
+than under the forced system driver. One run (2026-12-01 20:28) crashed at `main+0x1781000` with the overlay applied
+and all ten aliases taken, on the save that had two days of scripted A presses on it; the configuration then booted
+clean, the crash was not reproduced, and it is left **unresolved and not pursued** by the user's choice rather than
+explained — so the paragraph above attributes that signature to a missing overlay only for runs that truly lack one.
+
 ## What it needs
 
 The same keys as Scarlet's profile, for the same reasons
