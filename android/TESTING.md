@@ -218,6 +218,11 @@ same APK and the same driver crashing before a change and playing after it — o
 line against the mod's own folder. Play every configuration twice: `DM_VK_DRIVER=system` and a Turnip driver
 ([README](README.md#custom-gpu-drivers)), and force-stop the app afterwards.
 
+Strip the diagnostic lines before you play. An env file outlives the run that needed it: `DM_KEYS` keeps pressing
+buttons for a human who is now the player, `DM_REC` keeps replaying a recorded session, `DM_FS` floods the log, and
+a `DM_VK_DRIVER` line there wins over the driver picked in Game settings - the launcher then explains itself with
+its recommended-driver notice, because it is being overridden by something the player never set.
+
 What this does not cover: a mod that only patches stock modules leaves no name in the pack's `modules` row for the
 launcher to recognise, and a pack whose mod has since been deleted still starts. Both are open in
 [packing](../docs/reference/packing.md#a-pack-built-with-a-code-mod-runs-its-code-without-its-files-android).
